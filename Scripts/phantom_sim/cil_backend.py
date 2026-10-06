@@ -123,8 +123,8 @@ def reconstruct_cil(A, ig, ag, projections, method="fista", n_iter=200,
                          upper=np.inf if upper is None else upper)
         algo = FISTA(initial=x0, f=f, g=g, update_objective_interval=10 ** 9)
     elif method == "cgls":
-        algo = CGLS(initial=x0, operator=A, data=b, tolerance=0,
-                    update_objective_interval=10 ** 9)
+        # CIL >= 26: no tolerance kwarg (early stopping is a callback), so CGLS runs n_iter.
+        algo = CGLS(initial=x0, operator=A, data=b, update_objective_interval=10 ** 9)
     elif method == "sirt":
         algo = SIRT(initial=x0, operator=A, data=b, lower=lower, upper=upper,
                     update_objective_interval=10 ** 9)
