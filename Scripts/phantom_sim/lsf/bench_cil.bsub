@@ -1,0 +1,68 @@
+#!/bin/bash
+# ==============================================================================
+# DTU HPC (LSF) -- CIL vs ASTRA/torch-Adam reconstruction speed benchmark
+# exp4 theta=0 phantom (320x512x512 padded, 441 projections), clean data from the
+# production projector (ASTRA cuda3d, super-sampling 2). Arms:
+#   adam_ss2  current solver, production projector       (torch env)
+#   adam_ss1  current solver, super-sampling 1            (torch env)
+#   cil_fista same objective (LS + squared-L2 TV along fibres, x>=0), 1/L step   (CIL env)
+#   cil_cgls  unregularised least squares                                         (CIL env)
+#   cil_sirt  SIRT with x>=0                                                       (CIL env)
+# ==============================================================================
+# ONE-TIME CIL env (login node, ~10 min). cuda-version=12 astra runs on A100 AND V100:
+#   conda create -p /dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/envs/cil26 \
+#       -c conda-forge -c ccpi python=3.11 cil=26.0.0 astra-toolbox "cuda-version=12" \
+#       matplotlib scikit-image pytest
+#   then: conda activate <that path>; cd <WORKDIR>; pytest phantom_sim/tests/test_cil_backend.py
+#   (the conversion test must PASS, not skip, in that env)
+# Submit with:   bsub < phantom_sim/lsf/bench_cil.bsub   (from workspace)
+# Smoke first (GPU node): replace BENCH_ARGS below with "--smoke"
+# ==============================================================================
+#
+#BSUB -J bench-cil
+#BSUB -q gpua100
+#BSUB -gpu "num=1:mode=exclusive_process"
+#BSUB -W 6:00
+#BSUB -n 8
+#BSUB -R "rusage[mem=8GB]"
+#BSUB -R "span[hosts=1]"
+#BSUB -o logs/bench-cil-%J.out
+#BSUB -e logs/bench-cil-%J.err
+
+set -euo pipefail
+
+# >>> EDIT IF NEEDED >>>
+WORKDIR="/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/sina_workspace"
+TORCH_ENV="/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/envs/pleno_v100_min"
+CIL_ENV="/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/envs/cil26"
+BENCH_ARGS=""            # "--smoke" for a quick end-to-end check
+# <<< EDIT IF NEEDED <<<
+
+cd "${WORKDIR}"
+mkdir -p logs phantom_sim_results
+OUT="phantom_sim_results/bench_cil"
+
+export XDG_CACHE_HOME="/tmp/${USER}_xdg"
+export CUDA_CACHE_PATH="/tmp/${USER}_cudacache"
+export MPLCONFIGDIR="/tmp/${USER}_mpl"
+mkdir -p "${XDG_CACHE_HOME}" "${CUDA_CACHE_PATH}" "${MPLCONFIGDIR}"
+# CIL's host-side vector algebra is multithreaded; give it the job's slots.
+export OMP_NUM_THREADS="${LSB_DJOB_NUMPROC:-8}"
+
+CONDA_BASE="${CONDA_BASE:-$(dirname "$(dirname "$(command -v conda)")")}"
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+
+echo "Node: $(hostname)"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+
+conda activate "${TORCH_ENV}"
+python -m phantom_sim.bench_cil prepare --work "${OUT}" ${BENCH_ARGS}
+conda deactivate
+
+conda activate "${CIL_ENV}"
+python -m phantom_sim.bench_cil cil --work "${OUT}" ${BENCH_ARGS}
+python -m phantom_sim.bench_cil summary --work "${OUT}"
+
+# Free scratch space: the data arrays are only needed by this job (~0.8 GB).
+rm -f "${OUT}/proj_ss2.npy"
+echo "Done. Results in ${WORKDIR}/${OUT} (bench_cil.png, bench_cil_summary.json)"
