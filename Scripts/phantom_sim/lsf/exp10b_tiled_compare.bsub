@@ -1,0 +1,63 @@
+#!/bin/bash
+# ==============================================================================
+# DTU HPC (LSF) -- Experiment 10b: carbon-fibre Option 2 (M = 22, 2 x 2 tiles, joint recon), corrected
+# SDD = 1171.57 mm (exp10 used 1148 mm by mistake). Six parallel tasks, 1500 iterations each recon,
+# to see which change improves the I0 = 12.5k result most:
+#   1 base  : uniform waviness p99 5 deg (step 0.33), clean + I0 12.5k, TV 0.5      (new baseline)
+#   2 tv-a  : I0 12.5k, TV 1e2 and 1e3                                               (option 1)
+#   3 tv-b  : I0 12.5k, TV 1e4 and 1e5                                               (option 1)
+#   4 phase : Fresnel propagation + Paganin (fibre-matrix delta/mu), clean + I0 12.5k (option 2)
+#   5 phase : same, Paganin ratio x0.3 (less low-pass), clean + I0 12.5k             (option 2)
+#   6 max5  : waviness HARD max 5 deg (step 0.16 -> max 4.95), clean + I0 12.5k      (option 3)
+# ==============================================================================
+# Submit with:   bsub < phantom_sim/lsf/exp10b_tiled_compare.bsub   (from sina_workspace)
+# ==============================================================================
+#
+#BSUB -J exp10b[1-6]
+#BSUB -q gpua100
+#BSUB -gpu "num=1:mode=exclusive_process"
+#BSUB -W 5:00
+#BSUB -n 4
+#BSUB -R "rusage[mem=12GB]"
+#BSUB -R "span[hosts=1]"
+#BSUB -o logs/exp10b-%J-%I.out
+#BSUB -e logs/exp10b-%J-%I.err
+#BSUB -N
+
+set -euo pipefail
+
+WORKDIR="/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/sina_workspace"
+CONDA_ENV="/dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/envs/try_pleno"
+
+cd "${WORKDIR}"
+mkdir -p logs phantom_sim_results
+
+export XDG_CACHE_HOME="/tmp/${USER}_xdg"
+export CUDA_CACHE_PATH="/tmp/${USER}_cudacache"
+export MPLCONFIGDIR="/tmp/${USER}_mpl"
+mkdir -p "${XDG_CACHE_HOME}" "${CUDA_CACHE_PATH}" "${MPLCONFIGDIR}"
+
+CONDA_BASE="${CONDA_BASE:-$(dirname "$(dirname "$(command -v conda)")")}"
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${CONDA_ENV}"
+
+echo "Node: $(hostname)  array index ${LSB_JOBINDEX}"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+
+M="python -u -m phantom_sim.run_plenoptic_tiled --sdd-mm 1171.57 --n-iter 1500"
+R=phantom_sim_results/exp10b_tiled_compare
+S=/tmp/${USER}_exp10b_smoke_${LSB_JOBINDEX}
+
+$M --smoke --recon 0:0.5 --recon 1000:0.5 --out $S
+$M --smoke --phase --recon 0:0.5 --recon 1000:0.5 --out ${S}_phase
+
+case "${LSB_JOBINDEX}" in
+    1) $M --step-um 0.33 --recon 0:0.5 --recon 12500:0.5 --out $R/t1_base ;;
+    2) $M --step-um 0.33 --recon 12500:100 --recon 12500:1000 --out $R/t2_tv ;;
+    3) $M --step-um 0.33 --recon 12500:10000 --recon 12500:100000 --out $R/t3_tv ;;
+    4) $M --step-um 0.33 --phase --recon 0:0.5 --recon 12500:0.5 --out $R/t4_phase ;;
+    5) $M --step-um 0.33 --phase --paganin-ratio-um 0.00426 --recon 0:0.5 --recon 12500:0.5 --out $R/t5_phase03 ;;
+    6) $M --step-um 0.16 --recon 0:0.5 --recon 12500:0.5 --out $R/t6_max5 ;;
+esac
+
+echo "Done. Results in ${WORKDIR}/$R"
