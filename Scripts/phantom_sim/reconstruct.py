@@ -79,6 +79,140 @@ def _tv_isotropic_aniso(vol, weights):
     return tv
 
 
+def _to_cuda(a):
+    import torch
+    if a is None or torch.is_tensor(a):
+        return a
+    return torch.tensor(np.asarray(a, dtype=np.float32), device="cuda")
+
+
+def _log_step(history, it, t_solve, x, data_loss, tv_loss, metric_fn, gt_np):
+    """Shared logging for the GPU solvers: one GPU->CPU copy per log step."""
+    from phantom_sim.metrics import psnr as psnr_fn
+    metric = corr = None
+    if gt_np is not None or metric_fn is not None:
+        x_np = x.detach().cpu().numpy()
+        if gt_np is not None:
+            metric = psnr_fn(x_np, gt_np)
+        if metric_fn is not None:
+            corr = float(metric_fn(x_np))
+    update_history(history, it, t_solve, data_loss, tv_loss, metric, corr)
+
+
+def operator_norm_sq(A, n_power=15, seed=0):
+    """||A||^2 by power iteration on A^T A (n_power FP/BP pairs)."""
+    import torch
+    gen = torch.Generator(device="cuda").manual_seed(seed)
+    x = torch.rand(tuple(A.vol_shape), generator=gen, device="cuda")
+    x /= torch.linalg.vector_norm(x)
+    lam = 0.0
+    for _ in range(n_power):
+        y = A.T(A(x))
+        lam = float(torch.linalg.vector_norm(y))
+        x = y / lam
+    return lam
+
+
+def reconstruct_cgls(A, projections, mask=None, n_iter=30, x_init=None, log_every=1,
+                     gt=None, metric_fn=None):
+    """CGLS on min ||m*(Ax - b)||^2, GPU-resident. Returns (recon numpy float32, history).
+
+    Unregularised and unconstrained: on noisy data it semi-converges (fidelity peaks after
+    a few tens of iterations, then the noise is fitted), so n_iter IS the regulariser; log
+    the corr trace and pick the stopping point. Each iteration is one FP + one BP, i.e. the
+    same cost as one Adam step, but it reaches a given fidelity in ~5x fewer iterations
+    (bench_cil, exp4 theta=0). history["time"] excludes logging.
+    """
+    import torch
+    b = _to_cuda(projections)
+    m = _to_cuda(mask)
+    gt_np = None if gt is None else np.asarray(gt, dtype=np.float32)
+    history = new_history()
+    t_solve = 0.0
+    t0 = time.time()
+    with torch.no_grad():
+        x = (torch.zeros(tuple(A.vol_shape), device="cuda") if x_init is None
+             else _to_cuda(x_init).clone())
+        r = b - A(x) if x_init is not None else b.clone()
+        if m is not None:
+            r = r * m
+        s = A.T(r if m is None else r * m)
+        p = s.clone()
+        gamma = float(torch.sum(s * s))
+        t_solve += time.time() - t0
+        for it in range(n_iter):
+            t0 = time.time()
+            q = A(p)
+            if m is not None:
+                q = q * m
+            alpha = gamma / float(torch.sum(q * q))
+            x.add_(p, alpha=alpha)
+            r.sub_(q, alpha=alpha)
+            s = A.T(r if m is None else r * m)
+            gamma_new = float(torch.sum(s * s))
+            p.mul_(gamma_new / gamma).add_(s)
+            gamma = gamma_new
+            t_solve += time.time() - t0
+            if it % log_every == 0 or it == n_iter - 1:
+                dl = float(torch.mean(r * r))
+                _log_step(history, it, t_solve, x, dl, 0.0, metric_fn, gt_np)
+    return x.cpu().numpy().astype(np.float32), history
+
+
+def reconstruct_fista(A, projections, mask=None, n_iter=100, tv_weights=(0.0, 0.0, 0.0),
+                      lower_clamp=0.0, upper_clamp=None, x_init=None, log_every=1,
+                      gt=None, metric_fn=None, n_power=15):
+    """FISTA (1/L step, no lr) on EXACTLY the Adam objective of `reconstruct`:
+        mean((m*(Ax-b))**2) + squared-L2 TV (_tv_isotropic_aniso), s.t. lower<=x<=upper.
+
+    L = 2/M ||A||^2 + sum_i 8 w_i / N_i, with ||A||^2 from a power iteration (n_power
+    FP/BP pairs, counted in history["time"]). GPU-resident, one FP + one BP per iteration.
+    Returns (recon numpy float32, history).
+    """
+    import torch
+    b = _to_cuda(projections)
+    m = _to_cuda(mask)
+    gt_np = None if gt is None else np.asarray(gt, dtype=np.float32)
+    n_meas = float(b.numel())
+    nz, ny, nx = (int(v) for v in A.vol_shape)
+    n_diff = ((nz - 1) * ny * nx, nz * (ny - 1) * nx, nz * ny * (nx - 1))
+    history = new_history()
+    t0 = time.time()
+    L = 2.0 / n_meas * operator_norm_sq(A, n_power)
+    L += sum(8.0 * w / n for w, n in zip(tv_weights, n_diff) if w)
+    t_solve = time.time() - t0
+
+    x = (torch.zeros(tuple(A.vol_shape), device="cuda") if x_init is None
+         else _to_cuda(x_init).clone())
+    y = x.clone()
+    t_k = 1.0
+    for it in range(n_iter):
+        t0 = time.time()
+        with torch.no_grad():
+            resid = A(y) - b
+            if m is not None:
+                resid = resid * m * m
+            grad = A.T(resid).mul_(2.0 / n_meas)
+        tv_loss = 0.0
+        if any(tv_weights):
+            yv = y.detach().requires_grad_(True)
+            tv = _tv_isotropic_aniso(yv, tv_weights)
+            (g_tv,) = torch.autograd.grad(tv, yv)
+            grad.add_(g_tv)
+            tv_loss = float(tv.detach())
+        with torch.no_grad():
+            x_new = (y - grad / L).clamp_(min=lower_clamp, max=upper_clamp)
+            t_new = 0.5 * (1.0 + (1.0 + 4.0 * t_k * t_k) ** 0.5)
+            y = x_new + ((t_k - 1.0) / t_new) * (x_new - x)
+            x, t_k = x_new, t_new
+        t_solve += time.time() - t0
+        if it % log_every == 0 or it == n_iter - 1:
+            # data loss at y (the point whose residual was just formed), no extra FP
+            dl = float(torch.mean(resid ** 2)) if m is None else float("nan")
+            _log_step(history, it, t_solve, x, dl, tv_loss, metric_fn, gt_np)
+    return x.detach().cpu().numpy().astype(np.float32), history
+
+
 def reconstruct(A, projections, mask=None, n_iter=200, lr=1e-2,
                 tv_weights=(0.0, 0.0, 0.0), x_init=None, log_every=10,
                 gt=None, target_psnr=None, lower_clamp=None, upper_clamp=None,

@@ -255,6 +255,12 @@ def build_parser():
     p.add_argument("--n-tiles-side", type=int, default=2)
     p.add_argument("--tile-step-um", type=float, default=540.0)
     p.add_argument("--super-sampling", type=int, default=2)
+    p.add_argument("--solver", choices=["adam", "cgls", "fista"], default="adam",
+                   help="adam = original loop; cgls / fista = GPU solvers in phantom_sim.reconstruct "
+                        "(cgls ignores the TV weight; n_iter is its stopping rule).")
+    p.add_argument("--recon-super-sampling", type=int, default=None,
+                   help="Projector super-sampling for the RECONSTRUCTION only (data keep "
+                        "--super-sampling). Default: same as --super-sampling.")
     p.add_argument("--pad-transverse-vox", type=int, default=8)
     p.add_argument("--pad-depth-vox", type=int, default=8)
     # Solver
@@ -300,7 +306,7 @@ def main(argv=None):
     import torch
     from phantom_sim.geometry import (build_plenoptic_geometry, make_plenoptic_projector, plenoptic_grid,
                                       XrayOperator, delete_projector)
-    from phantom_sim.reconstruct import reconstruct
+    from phantom_sim.reconstruct import reconstruct, reconstruct_cgls, reconstruct_fista
 
     n_tr = int(math.ceil(2.0 * R / vox)) + 2
     mu_f = args.mu_fibre_per_um * vox
@@ -416,6 +422,15 @@ def main(argv=None):
                 out[:, k0:k1, :] = (-torch.log(torch.clamp(x, min=1e-6))).permute(1, 0, 2)
             return out
 
+    # Reconstruction operator: same geometry, optionally a different (cheaper) super-sampling, so
+    # the data stay generated with the --super-sampling projector (no inverse crime).
+    A_rec = A
+    rss = args.recon_super_sampling
+    if rss is not None and rss != args.super_sampling:
+        pid_rec, _ = make_plenoptic_projector(padded_shape, geom, sinogram_size=[det_px, det_px, geom.shape[0]],
+                                              super_sampling=rss)
+        A_rec = XrayOperator(pid_rec)
+
     cov = coverage_map((n_tr, n_tr), vox, offsets, fov_half)
     np.save(out_dir / "coverage.npy", cov.astype(np.uint8))
     gt_pad = np.pad(gt_norm, ((pad_d, pad_d), (pad_t, pad_t), (pad_t, pad_t)))
@@ -428,6 +443,8 @@ def main(argv=None):
     summary = []
     for i0, tv in recons:
         tag = ("pag_" if args.phase else "") + f"i0_{i0:g}_tv{tv:g}"
+        if args.solver != "adam":
+            tag += f"_{args.solver}_ss{rss or args.super_sampling}"
         print(f"=== recon {tag} ===", flush=True)
         if args.phase:
             if i0 > 0:
@@ -444,9 +461,20 @@ def main(argv=None):
             del counts
         else:
             proj = absorb / mu_f
-        recon, hist = reconstruct(A, proj, mask=None, n_iter=n_iter, lr=args.lr, tv_weights=(tv, 0.0, 0.0),
-                                  log_every=log_every, gt=gt_pad, lower_clamp=0.0, plateau_scheduler=True,
-                                  metric_fn=corr_metric, early_stop=False)
+        if args.solver == "cgls":
+            recon, hist = reconstruct_cgls(A_rec, proj, n_iter=n_iter, log_every=log_every, gt=gt_pad,
+                                           metric_fn=corr_metric)
+        elif args.solver == "fista":
+            recon, hist = reconstruct_fista(A_rec, proj, n_iter=n_iter, tv_weights=(tv, 0.0, 0.0),
+                                            lower_clamp=0.0, log_every=log_every, gt=gt_pad,
+                                            metric_fn=corr_metric)
+        else:
+            recon, hist = reconstruct(A_rec, proj, mask=None, n_iter=n_iter, lr=args.lr,
+                                      tv_weights=(tv, 0.0, 0.0), log_every=log_every, gt=gt_pad,
+                                      lower_clamp=0.0, plateau_scheduler=True, metric_fn=corr_metric,
+                                      early_stop=False)
+        print(f"  solver {args.solver}: {hist['time'][-1]:.0f} s; best corr {max(hist['corr']):.4f} at it "
+              f"{hist['iter'][int(np.argmax(hist['corr']))]}", flush=True)
         del proj
         torch.cuda.empty_cache()
         r = np.ascontiguousarray(recon[obj_sl])
@@ -476,6 +504,8 @@ def main(argv=None):
         summary.append({k: v for k, v in res.items() if k != "history"})
 
     delete_projector(A.projector_id)
+    if A_rec is not A:
+        delete_projector(A_rec.projector_id)
     meta = {
         "smoke": bool(args.smoke), "n_fibres": int(radii.size), "fvf_eff": fvf_eff, "worst_overlap_um": worst,
         "angles": ang, "diam_realized_mean_um": float(2 * radii.mean()),
