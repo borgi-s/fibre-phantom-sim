@@ -1,0 +1,24 @@
+#!/bin/bash
+# exp13: real 260703, CG + fixes + two-phase step on Zpos1 alone and on all four positions jointly.
+# Run from sina_workspace_fast: bsub < phantom_sim/lsf/exp13_real_multipos.bsub
+#BSUB -J exp13
+#BSUB -q gpua100
+#BSUB -gpu "num=1:mode=exclusive_process"
+#BSUB -n 8
+#BSUB -R "span[hosts=1] rusage[mem=12GB]"
+#BSUB -W 6:00
+#BSUB -o logs/exp13-%J.out
+#BSUB -e logs/exp13-%J.err
+set -uo pipefail
+B=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis
+cd $B/sina_workspace_fast
+export XDG_CACHE_HOME=/tmp/${USER}_xdg CUDA_CACHE_PATH=/tmp/${USER}_cudacache MPLCONFIGDIR=/tmp/${USER}_mpl PYTHONUNBUFFERED=1
+mkdir -p "$XDG_CACHE_HOME" "$CUDA_CACHE_PATH" "$MPLCONFIGDIR" logs
+export OMP_NUM_THREADS=8
+source /dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/etc/profile.d/conda.sh
+conda activate $B/envs/pleno_v100_min
+nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv,noheader
+REF=$B/sina_workspace/phantom_sim_results/exp8_dose/dose_f1_full.pt
+PREF=$B/../raw_data_extern/Plenoptics_geometryfixed/260703_glassfiber_Zpos1_tvz5e3_2026-08-21.pt
+python -u -m phantom_sim.run_real_multipos --ref $REF --paper-ref $PREF --save-volumes \
+    --out phantom_sim_results/exp13_real_multipos ${EXTRA:-}
