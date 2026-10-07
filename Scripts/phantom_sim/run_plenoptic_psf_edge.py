@@ -30,11 +30,23 @@ import numpy as np
 from phantom_sim.run_plenoptic_psf import axis_profile, fwhm, mtf
 
 
-def make_point_phantom(nz, ny, nx, mu=1.0):
-    """One voxel of value `mu` at the volume centre (nz//2, ny//2, nx//2), zero elsewhere."""
+def point_index(nz, ny, nx, offset=(0, 0, 0)):
+    """Index of the point voxel: the volume centre (nz//2, ny//2, nx//2) plus `offset`."""
+    return (nz // 2 + offset[0], ny // 2 + offset[1], nx // 2 + offset[2])
+
+
+def make_point_phantom(nz, ny, nx, mu=1.0, offset=(0, 0, 0)):
+    """One voxel of value `mu` at point_index(nz, ny, nx, offset), zero elsewhere."""
     v = np.zeros((nz, ny, nx), dtype=np.float32)
-    v[nz // 2, ny // 2, nx // 2] = mu
+    v[point_index(nz, ny, nx, offset)] = mu
     return v
+
+
+def line_through(vol, axis, idx):
+    """1D profile along `axis` through voxel `idx` in the other two axes."""
+    sl = list(idx)
+    sl[axis] = slice(None)
+    return np.asarray(vol[tuple(sl)], dtype=np.float64)
 
 
 def make_rod_phantom(nz, ny, nx, radius_vox, z_start, z_stop, mu=1.0, mu_matrix=0.0):
@@ -137,6 +149,14 @@ def build_parser():
     p.add_argument("--super-sampling", type=int, default=2)
     p.add_argument("--pad-transverse-vox", type=int, default=32)
     p.add_argument("--pad-depth-vox", type=int, default=32)
+    p.add_argument(
+        "--point-offset-vox",
+        type=int,
+        nargs=3,
+        default=(0, 0, 0),
+        metavar=("DZ", "DY", "DX"),
+        help="Offset of the point voxel from the volume centre (point).",
+    )
     p.add_argument("--n-iter", type=int, default=200)
     p.add_argument("--lr", type=float, default=5e-2)
     p.add_argument("--tv-weight", type=float, default=0.5, help="Penalty weight along z.")
@@ -162,7 +182,8 @@ def main(argv=None):
 
     zc = nz // 2
     if args.object == "point":
-        obj = make_point_phantom(nz, ny, nx, args.mu_fibre)
+        offset = tuple(args.point_offset_vox)
+        obj = make_point_phantom(nz, ny, nx, args.mu_fibre, offset)
     else:
         obj = make_rod_phantom(
             nz, ny, nx, args.edge_radius_vox, zc, min(zc + rod_len, nz), args.mu_fibre, args.mu_matrix
@@ -249,12 +270,27 @@ def main(argv=None):
     }
     result = {}
     if args.object == "point":
+        idx = point_index(nz, ny, nx, offset)
+        peak = np.unravel_index(int(np.argmax(recon_obj)), recon_obj.shape)
+        zline = line_through(recon_obj, 0, idx)
+        meta.update(
+            {
+                "point_offset_vox": list(offset),
+                "point_index": [int(i) for i in idx],
+                "super_sampling": args.super_sampling,
+                "detector_pixel_um": args.detector_pixel_um,
+                "recon_peak_index": [int(i) for i in peak],
+                "peak_shift_vox": [int(p - i) for p, i in zip(peak, idx)],
+                "z_centroid_shift_vox": float((np.arange(nz) * zline).sum() / zline.sum() - idx[0]),
+            }
+        )
+        print(f"  point at {idx}: recon peak {peak}, z-centroid shift {meta['z_centroid_shift_vox']:.2f} vox")
         for name, ax in (("z", 0), ("y", 1), ("x", 2)):
-            prof = axis_profile(recon_obj, ax)
+            prof = line_through(recon_obj, ax, idx)
             freqs, m = mtf(prof, spacing=voxel_um)
             result[name] = {
                 "fwhm_um": float(fwhm(prof, spacing=voxel_um)),
-                "gt_fwhm_um": float(fwhm(axis_profile(obj, ax), spacing=voxel_um)),
+                "gt_fwhm_um": float(fwhm(line_through(obj, ax, idx), spacing=voxel_um)),
                 "profile": [float(x) for x in prof],
                 "freqs_inv_um": [float(x) for x in freqs],
                 "mtf": [float(x) for x in m],

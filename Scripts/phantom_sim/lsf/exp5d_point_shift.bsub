@@ -1,0 +1,63 @@
+#!/bin/bash
+# ==============================================================================
+# DTU HPC (LSF) -- Experiment 5d: why the reconstructed single voxel peaks off-centre in z
+# exp5c_point peaks 3 voxels (6 um) towards the source; the 8 um sphere (exp5_psf) is centred.
+# Hypothesis: the voxel is sub-pixel (2 um vs 6.07 um pixel at the sample), so its z position
+# is set by the detector pixel phase. Prediction: the shift CHANGES with sub-pixel transverse
+# position, a sub-voxel change of the source distance, and a finer detector pixel. A shift
+# that stays at -3 voxels in every run points to a systematic geometry/convention offset.
+# One A100, nine single-capture reconstructions (256^3 + padding, 200 iterations, TV 0.5).
+# ==============================================================================
+# Submit with:   bsub < phantom_sim/lsf/exp5d_point_shift.bsub   (from sina_workspace)
+# Monitor with:  bjobs ; tail -f logs/exp5d-<JOBID>.out
+# ==============================================================================
+#
+#BSUB -J exp5d-point-shift
+#BSUB -q gpua100
+#BSUB -gpu "num=1:mode=exclusive_process"
+#BSUB -W 05:00
+#BSUB -n 4
+#BSUB -R "rusage[mem=8GB]"
+#BSUB -R "span[hosts=1]"
+#BSUB -o logs/exp5d-%J.out
+#BSUB -e logs/exp5d-%J.err
+#BSUB -N
+
+set -euo pipefail
+
+WORKDIR="/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/sina_workspace"
+CONDA_ENV="/dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/envs/try_pleno"
+
+cd "${WORKDIR}"
+mkdir -p logs phantom_sim_results
+
+export XDG_CACHE_HOME="/tmp/${USER}_xdg"
+export CUDA_CACHE_PATH="/tmp/${USER}_cudacache"
+export MPLCONFIGDIR="/tmp/${USER}_mpl"
+mkdir -p "${XDG_CACHE_HOME}" "${CUDA_CACHE_PATH}" "${MPLCONFIGDIR}"
+
+CONDA_BASE="${CONDA_BASE:-$(dirname "$(dirname "$(command -v conda)")")}"
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${CONDA_ENV}"
+
+echo "Node: $(hostname)"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+
+M="python -u -m phantom_sim.run_plenoptic_psf_edge --object point"
+R=phantom_sim_results/exp5d_point_shift
+mkdir -p "$R"
+
+$M --smoke --point-offset-vox 1 1 0 --out /tmp/${USER}_p5d_smoke
+
+$M                                  --out $R/base          # repeat of exp5c_point (expect peak -3)
+$M --point-offset-vox  1 0 0        --out $R/dz_p1         # point one voxel downstream
+$M --point-offset-vox -1 0 0        --out $R/dz_m1         # point one voxel upstream
+$M --point-offset-vox  0 1 0        --out $R/dy_p1         # 1/3 pixel transverse
+$M --point-offset-vox  0 1 1        --out $R/dyx_p1        # 1/3 pixel along both
+$M --sod-mm 129.241                 --out $R/sod_half      # array moved 1 um (half voxel) along z
+$M --detector-pixel-um 27.5         --out $R/pix_half      # half-size pixel (3.0 um at sample)
+$M --detector-pixel-um 18.33        --out $R/pix_third     # pixel = voxel (2.0 um at sample)
+$M --super-sampling 4               --out $R/ss4           # finer projector discretisation
+
+echo "Done. Results in ${WORKDIR}/$R"
+grep -h -A0 "point at" logs/exp5d-${LSB_JOBID}.out || true
