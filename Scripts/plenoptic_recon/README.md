@@ -32,11 +32,14 @@ Published plane sets (`--planes`; 0-based indices of the four xs planes):
 The output name follows `--planes` (the `Zpos1` tag of the recipe name is rewritten) unless `--name` is given.
 
 ## Cluster
-V100 interactive (inside tmux on login2):
+Env: `/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/envs/pleno_v100` (torch 2.0.1+cu118, astra 2.3.1, PyYAML, OpenCV). Its astra build has no V100 kernels ("CUDA error 209: no kernel image"), so use an A100. Any env with torch + astra-toolbox (cuda) + PyYAML + opencv-python works.
+
+A100 interactive (shared node, run inside tmux on login2; pick the idle card with `nvidia-smi`):
 ```
-bsub -q gpuvoltasxm2i -app voltash -gpu "num=4:mode=shared" -Is bash
-export CUDA_VISIBLE_DEVICES=0 XDG_CACHE_HOME=/tmp/${USER}_xdg PYTHONUNBUFFERED=1
+bsub -q gpua100i -app amperesh -gpu "num=2:mode=shared" -n 8 -R "span[hosts=1]" -Is bash
+export CUDA_VISIBLE_DEVICES=1 XDG_CACHE_HOME=/tmp/${USER}_xdg PYTHONUNBUFFERED=1
 ```
+ASTRA does not raise on GPU out-of-memory: it prints `CUDA error` lines and returns zeros. Grep the log for `CUDA error` before trusting a result.
 A100 batch: `lsf/paper_260703.bsub` (set `PLANES="0"` etc. in the environment).
 
 ## Tests

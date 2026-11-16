@@ -1,0 +1,21 @@
+#!/bin/bash
+# Real 260703 Zpos1 recon vs SDD: refit 1124.46 vs 1171.57 and between (run_real_sdd_sweep).
+# Run from sina_workspace_fast: bsub < phantom_sim/lsf/real_sdd_sweep.bsub   (QUEUE: edit -q / -gpu below)
+#BSUB -J sddsweep
+#BSUB -q gpuv100
+#BSUB -gpu "num=1:mode=exclusive_process"
+#BSUB -n 8
+#BSUB -R "span[hosts=1] rusage[mem=10GB]"
+#BSUB -W 4:00
+#BSUB -o logs/sddsweep-%J.out
+#BSUB -e logs/sddsweep-%J.err
+set -uo pipefail
+B=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis
+cd $B/sina_workspace_fast
+export XDG_CACHE_HOME=/tmp/${USER}_xdg CUDA_CACHE_PATH=/tmp/${USER}_cudacache MPLCONFIGDIR=/tmp/${USER}_mpl PYTHONUNBUFFERED=1
+mkdir -p "$XDG_CACHE_HOME" "$CUDA_CACHE_PATH" "$MPLCONFIGDIR" logs
+export OMP_NUM_THREADS=8
+source /dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/etc/profile.d/conda.sh
+conda activate $B/envs/pleno_v100_min
+nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv,noheader
+python -u -m phantom_sim.run_real_sdd_sweep --out phantom_sim_results/real_sdd_sweep ${EXTRA:-}

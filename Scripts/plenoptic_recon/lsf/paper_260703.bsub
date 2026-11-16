@@ -13,7 +13,10 @@
 #BSUB -e pleno_paper_%J.err
 
 set -e
-CONDA_ENV=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/envs/pleno_v100_min
+# pleno_v100 has torch 2.0.1+cu118, astra 2.3.1, PyYAML and OpenCV. Its astra build has no
+# V100 (sm_70) kernels ("CUDA error 209: no kernel image"), so run on A100 only.
+# pleno_v100_min runs on V100 but lacks PyYAML and OpenCV (needed by this package).
+CONDA_ENV=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/envs/pleno_v100
 SCRIPTS_DIR=${SCRIPTS_DIR:-$HOME/Plenoptics/Scripts}
 OUT_DIR=${OUT_DIR:-/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/raw_data_extern/Plenoptics_geometryfixed/recon_out}
 PLANES=${PLANES:-"0"}

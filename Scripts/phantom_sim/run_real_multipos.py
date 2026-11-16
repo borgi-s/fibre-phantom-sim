@@ -96,6 +96,8 @@ def main(argv=None):
     p.add_argument("--cg-iter", type=int, default=150)
     p.add_argument("--tp-iter", type=int, default=50)
     p.add_argument("--geom", choices=["auto", "notebook", "physical"], default="auto")
+    p.add_argument("--e-vox", type=float, nargs="+", default=None,
+                   help="fixed e_k for planes 1.. (with --geom notebook / physical), e.g. from an earlier auto run")
     p.add_argument("--save-volumes", action="store_true", help="float16 .npy of every stage (680 MB each)")
     p.add_argument("--smoke", action="store_true")
     args = p.parse_args(argv)
@@ -148,6 +150,8 @@ def main(argv=None):
     log["geom_check"] = []
     for k in range(1, len(sinos)):
         e_nb = NOTEBOOK_E_VOX[k] if k < len(NOTEBOOK_E_VOX) else plane_info[k]["dxs_vox"]
+        if args.e_vox:
+            e_nb = args.e_vox[k - 1]
         if args.geom != "auto":
             geo.append((float(e_nb), args.geom))
             continue

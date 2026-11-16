@@ -4,8 +4,8 @@ metadata sidecar.
 
 This-box only (pulls in torch via `pack_bundle`; CPU is fine, no CUDA needed).
 
-Usage (from Scripts/, using the 3d_recon env interpreter):
-    & "C:\\Users\\borgi\\anaconda3\\envs\\3d_recon\\python.exe" -m phantom_sim.make_phantom --out ..\\DataFiles\\phantom_sim\\phantom_dev
+Usage (from Scripts/, any env with torch):
+    python -m phantom_sim.make_phantom --out ../DataFiles/phantom_sim/phantom_dev
 
 Outputs under --out:
     phantom_mu.npy       float32 attenuation volume, shape (Z or ny/nx permuted per --axis)

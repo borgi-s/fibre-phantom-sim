@@ -24,11 +24,10 @@ obvious at a glance which side a piece of functionality belongs to:
 
 ## Interpreters
 
-- **This box**: `C:\Users\borgi\anaconda3\envs\3d_recon\python.exe`
-  (bare `python` on this machine is Python 2.7; always invoke by this
-  absolute path).
-- **Cluster**: a separate CUDA-enabled environment with torch and ASTRA's
-  `cuda3d` projector, set up on the cluster side; not available on this box.
+- **CPU (laptop)**: any Python >= 3.10 env with numpy, scipy, scikit-image and
+  torch (CPU build is fine) runs the non-CUDA tests.
+- **Cluster**: a CUDA-enabled environment with torch and ASTRA's `cuda3d`
+  projector (see `Scripts/plenoptic_recon/README.md` for the DTU HPC envs).
 
 ## Running tests
 
@@ -36,7 +35,7 @@ Register the `cuda` marker via `pytest.ini` (already in this directory).
 From `Scripts/`, run the this-box test suite with:
 
 ```
-& "C:\Users\borgi\anaconda3\envs\3d_recon\python.exe" -m pytest phantom_sim/tests -v -m "not cuda"
+python -m pytest phantom_sim/tests -v -m "not cuda"
 ```
 
 The `-m "not cuda"` convention excludes any test marked `cuda` (GPU-only,

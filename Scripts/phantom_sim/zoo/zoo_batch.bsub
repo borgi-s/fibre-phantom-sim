@@ -1,0 +1,21 @@
+#!/bin/bash
+# Batch zoo worker on an 80 GB A100: big-memory queue first, then the normal queue; exits after 10 min idle.
+# Submit from sina_workspace_fast:  bsub < phantom_sim/zoo/zoo_batch.bsub   (user cap: 2 batch A100s)
+#BSUB -J zoob
+#BSUB -q gpua100
+#BSUB -gpu "num=1:mode=exclusive_process"
+#BSUB -R "select[gpu80gb] span[hosts=1] rusage[mem=8GB]"
+#BSUB -n 4
+#BSUB -W 12:00
+#BSUB -o logs/zoob-%J.out
+#BSUB -e logs/zoob-%J.err
+set -uo pipefail
+B=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis
+cd $B/sina_workspace_fast
+export XDG_CACHE_HOME=/tmp/${USER}_xdg CUDA_CACHE_PATH=/tmp/${USER}_cudacache MPLCONFIGDIR=/tmp/${USER}_mpl
+export PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4 IDLE_EXIT=600
+mkdir -p "$XDG_CACHE_HOME" "$CUDA_CACHE_PATH" "$MPLCONFIGDIR" logs
+source /dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/etc/profile.d/conda.sh
+conda activate $B/envs/pleno_v100_min
+nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+bash phantom_sim/zoo/zoo_worker.sh "${CUDA_VISIBLE_DEVICES:-0}" zoo_queue_big zoo_queue

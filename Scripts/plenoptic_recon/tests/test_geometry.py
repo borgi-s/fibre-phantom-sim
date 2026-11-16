@@ -9,7 +9,11 @@ from plenoptic_recon.recipe import RECIPES_DIR, load_recipe
 
 pytest.importorskip("yaml")
 
-META = r"C:\Users\borgi\Documents\Postdoc\Plenoptics\DataFiles\260703_glassfiber_Zpos1_tvz5e3_2026-08-21.meta.json"
+# Metadata sidecar of the published Zpos1 volume; the test skips when it is not found.
+META = os.environ.get(
+    "PLENO_REF_META",
+    "/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/handoff_2026-11/reference/"
+    "260703_glassfiber_Zpos1_tvz5e3_2026-08-21.meta.json")
 PAPER = os.path.join(RECIPES_DIR, "paper_260703.yaml")
 
 

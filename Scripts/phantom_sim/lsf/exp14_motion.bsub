@@ -1,0 +1,72 @@
+#!/bin/bash
+# ==============================================================================
+# DTU HPC (LSF) -- Experiment 14: continuous-exposure MOTION BLUR in a simultaneous plenoptic array.
+#
+# The workpiece moves along the beam axis (= fibre axis = array dim 0) at constant speed v during an
+# exposure t = 15 ms (3 s dose point at 200x flux). Projection is linear, so the time-integrated
+# projection equals the projection of the object box-blurred along dim 0 over L = v * t, centred on
+# the mid-exposure position. The driver therefore builds a phantom LONGER along dim 0 by the largest
+# L, box-blurs it, crops the central nz slices, forward-projects and reconstructs with the standard
+# static model. Reference GT = the UNBLURRED central crop (mid-exposure position).
+#   speeds (m/min): 0, 0.1, 0.4, 0.65, 1.0  ->  L = 0, 25, 100, 162.5, 250 um at 15 ms
+# Two phantoms, same wave seed (waypoint model of exp7):
+#   ctrl : step_wavy = 0.35 (defect-free control)
+#   a08  : step_wavy = 0.85 (~8 deg wavy half)
+# ==============================================================================
+# Submit with:   bsub < phantom_sim/lsf/exp14_motion.bsub   (from workspace)
+# ==============================================================================
+#
+#BSUB -J exp14-motion                       # Job name
+#BSUB -q gpua100                            # A100 GPU queue
+#BSUB -gpu "num=1:mode=exclusive_process"   # 1 dedicated GPU
+#BSUB -W 12:00                              # 2 phantoms x 5 recons on an extended (~up to 520 deep) frame
+#BSUB -n 4                                  # CPU slots (host: packing + waypoint re-pack + voxelise + blur)
+#BSUB -R "rusage[mem=16GB]"                 # HOST RAM per slot
+#BSUB -R "span[hosts=1]"                    # single host
+#BSUB -o logs/exp14-motion-%J.out           # stdout
+#BSUB -e logs/exp14-motion-%J.err           # stderr
+#BSUB -N -u <your-email>                    # email on finish
+
+set -euo pipefail
+
+# >>> EDIT IF NEEDED >>>
+WORKDIR="/path/to/workspace"
+CONDA_ENV="pleno_v100_min"
+# <<< EDIT IF NEEDED <<<
+
+cd "${WORKDIR}"
+mkdir -p logs phantom_sim_results
+
+export XDG_CACHE_HOME="/tmp/${USER}_xdg"
+export CUDA_CACHE_PATH="/tmp/${USER}_cudacache"
+export MPLCONFIGDIR="/tmp/${USER}_mpl"
+mkdir -p "${XDG_CACHE_HOME}" "${CUDA_CACHE_PATH}" "${MPLCONFIGDIR}"
+
+# NOTE: do NOT set PYTORCH_CUDA_ALLOC_CONF=expandable_segments (pinned torch predates PyTorch 2.1).
+
+CONDA_BASE="${CONDA_BASE:-$(dirname "$(dirname "$(command -v conda)")")}"
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${CONDA_ENV}"
+
+echo "Node: $(hostname)"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+
+PARENT=phantom_sim_results/exp14_motion
+WAVE_SEED=0
+
+run() {  # $1=tag  $2=step_wavy
+    echo "=== ${1}: step_wavy=${2}, exposure 15 ms, speed ladder ==="
+    python -m phantom_sim.run_plenoptic_motion \
+        --out "${PARENT}/${1}" \
+        --exposure-ms 15 --speeds-m-per-min 0,0.1,0.4,0.65,1.0 \
+        --step-wavy "${2}" --step-calm 0.35 \
+        --waypoint-spacing-um 15 --overlap-tol-um 0.05 \
+        --persistence 0.74 --revert 0.14 --wave-seed "${WAVE_SEED}" \
+        --nx 256 --ny 256 --domain-radius-um 215 \
+        --diam-mean-um 12 --diam-std-um 2 --diam-min-um 9 --diam-max-um 15
+}
+
+run ctrl 0.35
+run a08  0.85
+
+echo "Done. Results in ${WORKDIR}/${PARENT} (each tag: gt_static.npy, bad_mask.npy, wave_gt.npz, v<speed>/recon.npy, motion_metrics.json)."

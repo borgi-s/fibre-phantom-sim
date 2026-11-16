@@ -1,0 +1,72 @@
+#!/bin/bash
+# ==============================================================================
+# DTU HPC (LSF) -- Experiment 14b: TRANSVERSE JITTER (rigid vibration) in a simultaneous plenoptic array.
+#
+# If the workpiece vibrates rigidly in the transverse plane during an exposure, the time-integrated
+# projections equal the projections of the object convolved in (y, x) (array dims 1 and 2) with the
+# distribution of transverse displacements (linearity). Modelled as an isotropic Gaussian of std sigma.
+# The driver blurs the phantom transversely, forward-projects and reconstructs with the standard static
+# model. Reference GT = the UNBLURRED static crop. Axial speed fixed at 0 (no axial blur).
+#   sigma (um): 0, 1, 2, 4, 8
+# Job array (same wave seed, waypoint model of exp7):
+#   1 = ctrl : step_wavy = 0.35 (defect-free control)
+#   2 = a08  : step_wavy = 0.85 (~8 deg wavy half)
+# ==============================================================================
+# Submit with:   bsub < phantom_sim/lsf/exp14b_jitter.bsub   (from workspace)
+# ==============================================================================
+#
+#BSUB -J "exp14b-jitter[1-2]"               # Job array: 1=ctrl, 2=a08
+#BSUB -q gpua100                            # A100 GPU queue
+#BSUB -gpu "num=1:mode=exclusive_process"   # 1 dedicated GPU
+#BSUB -W 4:00                               # 5 recons per phantom
+#BSUB -n 4                                  # CPU slots (host: packing + waypoint re-pack + voxelise + blur)
+#BSUB -R "rusage[mem=16GB]"                 # HOST RAM per slot
+#BSUB -R "span[hosts=1]"                    # single host
+#BSUB -o logs/exp14b-jitter-%J_%I.out       # stdout
+#BSUB -e logs/exp14b-jitter-%J_%I.err       # stderr
+#BSUB -N -u <your-email>                    # email on finish
+
+set -euo pipefail
+
+# >>> EDIT IF NEEDED >>>
+WORKDIR="/path/to/workspace"
+CONDA_ENV="pleno_v100_min"
+# <<< EDIT IF NEEDED <<<
+
+cd "${WORKDIR}"
+mkdir -p logs phantom_sim_results
+
+export XDG_CACHE_HOME="/tmp/${USER}_xdg"
+export CUDA_CACHE_PATH="/tmp/${USER}_cudacache"
+export MPLCONFIGDIR="/tmp/${USER}_mpl"
+mkdir -p "${XDG_CACHE_HOME}" "${CUDA_CACHE_PATH}" "${MPLCONFIGDIR}"
+
+# NOTE: do NOT set PYTORCH_CUDA_ALLOC_CONF=expandable_segments (pinned torch predates PyTorch 2.1).
+
+CONDA_BASE="${CONDA_BASE:-$(dirname "$(dirname "$(command -v conda)")")}"
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${CONDA_ENV}"
+
+echo "Node: $(hostname)"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+
+PARENT=phantom_sim_results/exp14b_jitter
+WAVE_SEED=0
+
+case "${LSB_JOBINDEX}" in
+    1) TAG=ctrl; STEP_WAVY=0.35 ;;
+    2) TAG=a08;  STEP_WAVY=0.85 ;;
+    *) echo "Unexpected LSB_JOBINDEX=${LSB_JOBINDEX}"; exit 1 ;;
+esac
+
+echo "=== ${TAG}: step_wavy=${STEP_WAVY}, exposure 15 ms, jitter ladder at speed 0 ==="
+python -m phantom_sim.run_plenoptic_motion \
+    --out "${PARENT}/${TAG}" \
+    --exposure-ms 15 --jitter-sigmas-um 0,1,2,4,8 --jitter-speed-m-per-min 0 \
+    --step-wavy "${STEP_WAVY}" --step-calm 0.35 \
+    --waypoint-spacing-um 15 --overlap-tol-um 0.05 \
+    --persistence 0.74 --revert 0.14 --wave-seed "${WAVE_SEED}" \
+    --nx 256 --ny 256 --domain-radius-um 215 \
+    --diam-mean-um 12 --diam-std-um 2 --diam-min-um 9 --diam-max-um 15
+
+echo "Done. Results in ${WORKDIR}/${PARENT}/${TAG} (gt_static.npy, bad_mask.npy, wave_gt.npz, j<sigma>/recon.npy, jitter_metrics.json)."
