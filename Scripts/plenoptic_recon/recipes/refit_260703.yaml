@@ -1,0 +1,16 @@
+# Self-consistent "hardware" geometry for 260703 (NOT the published volume).
+# Pin-calibration refit 2026-10-08 (Scripts/pincal_refit/final.json): SDD 1124.46 mm,
+# source at motor xs = -1.367 mm, so SOD at xs 130.0 = 131.367 mm and M = 8.560, which
+# matches the magnification measured from sample drift on 260703 (8.556). The poslog
+# travel 22.20 / 167.80 mm has det/source = 7.559 = M - 1, so travel and geometry agree
+# (sample in focus). The voxel grid stays 2 um; the reconstructed object is about 6%
+# larger in voxels than in the paper recipe (M 9.065), so compare by eye or after
+# rescaling, not by voxelwise corr with the published volume.
+# Plane offsets for planes 2..4 were tuned for the paper geometry; the poslog step is
+# 0.5 mm = 250 voxels. Re-tune before multi-plane use (single plane [0] is unaffected).
+name: 260703_glassfiber_Zpos1_tvz5e3_refit
+geometry:
+  geom_from_poslog: true
+  sod_mm: 131.367
+  sdd_mm: 1124.46
+planes: [0]

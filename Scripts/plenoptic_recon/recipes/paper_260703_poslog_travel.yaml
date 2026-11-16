@@ -1,5 +1,11 @@
-# Same as paper_260703.yaml but the scan travel is read from the poslogs
-# (measured 22.20 / 167.80 mm instead of the hardcoded 22.0 / 177.4 mm). Not the published volume.
+# NEGATIVE CONTROL, do not use for science. Same as paper_260703.yaml but only the scan
+# travel is read from the poslogs (22.20 / 167.80 mm instead of 22.0 / 177.4 mm), while
+# SOD / SDD stay at 129.24 / 1171.57 mm (M 9.065). Travel and magnification are coupled
+# (the sample is in focus only when det_range / source_range = SDD / SOD - 1), so this
+# mixes the hardware travel (consistent with M 8.56) with the M 9.065 calibration: the focal
+# plane leaves the volume and the fit is much worse (2026-11-16: loss 3.1e-2 at it 50 vs
+# 5.3e-3 for the paper recipe). For the self-consistent hardware geometry use
+# refit_260703.yaml.
 name: 260703_glassfiber_Zpos1_tvz5e3_poslogtravel
 geometry:
   geom_from_poslog: true
