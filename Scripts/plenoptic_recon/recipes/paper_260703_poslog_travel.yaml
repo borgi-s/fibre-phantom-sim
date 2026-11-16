@@ -1,0 +1,6 @@
+# Same as paper_260703.yaml but the scan travel is read from the poslogs
+# (measured 22.20 / 167.80 mm instead of the hardcoded 22.0 / 177.4 mm). Not the published volume.
+name: 260703_glassfiber_Zpos1_tvz5e3_poslogtravel
+geometry:
+  geom_from_poslog: true
+planes: [0]

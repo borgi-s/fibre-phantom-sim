@@ -1,0 +1,5 @@
+# Two-iteration smoke test on plane 1 (checks the pipeline end to end, not a result).
+name: 260703_smoke
+solver:
+  n_iter: 2
+planes: [0]

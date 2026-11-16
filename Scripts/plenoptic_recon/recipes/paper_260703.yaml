@@ -1,0 +1,49 @@
+# Published 260703 reconstruction (plane 1 only; planes [0,1], [0,1,2], [0,1,2,3] give the
+# other published volumes: Zpos1and2, Zpos1and2and3, Zpos1and2and3and4).
+# geom_from_poslog false reproduces the paper; poslog-measured travel is 22.20 / 167.80 mm,
+# see paper_260703_poslog_travel.yaml.
+name: 260703_glassfiber_Zpos1_tvz5e3
+data:
+  root: /dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/raw_data_extern/Plenoptics_geometryfixed
+  dataset: 260703_plenoptics_glassfiber
+  pattern: "Image_26_*_Event.txt"
+  img_dir_override: null
+flats:
+  std_thr: 1000.0
+  dead_lo: 0.25
+  dead_hi: 4.0
+  dead_max_frac: 0.05
+  donor: null
+  drift_rescale: true
+  drift_ref: post
+geometry:
+  recon_pixel_size_um: 2.0
+  grid_n: 21
+  geom_from_poslog: false
+  source_range_mm: 22.0
+  det_range_mm: 177.4
+  sod_mm: 129.24
+  sdd_mm: 1171.57
+  det_pixel_um: 55.0
+  det_shape: [256, 256]
+  det_shape_oversampled: [356, 356]
+  vol_shape: [800, 650, 650]
+  vol_z_offset_pix: 200
+  extra_z_distance_voxels: [141, 306, 503]
+  super_sampling: 2
+  cor: 0
+  do_oversampling: true
+solver:
+  kind: adam_paper
+  lr: 2.0e-4
+  shifts_lr: 5.0e-6
+  n_iter: 200
+  tvz: 5.0e+3
+  tvy: 0.0
+  tvx: 0.0
+  clamp: [-1.0e-5, 100.0]
+  mbp_alpha: 5.0e-10
+  mbp_start: 500
+  scheduler: {factor: 0.5, patience: 5, threshold: 1.0e-6, cooldown: 5}
+planes: [0]
+reference: /dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/raw_data_extern/Plenoptics_geometryfixed/260703_glassfiber_Zpos1_tvz5e3_2026-08-21.pt

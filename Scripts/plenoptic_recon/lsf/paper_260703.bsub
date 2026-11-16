@@ -1,0 +1,27 @@
+#!/bin/bash
+# Paper 260703 reconstruction on one A100. Submit from anywhere:
+#   PLANES="0" bsub < Scripts/plenoptic_recon/lsf/paper_260703.bsub      (PLANES e.g. "0 1 2 3")
+# Adjust SCRIPTS_DIR and OUT_DIR to your checkout / output folder.
+#BSUB -J pleno_paper
+#BSUB -q gpua100
+#BSUB -gpu "num=1:mode=exclusive_process"
+#BSUB -n 4
+#BSUB -R "rusage[mem=16GB]"
+#BSUB -R "span[hosts=1]"
+#BSUB -W 4:00
+#BSUB -o pleno_paper_%J.out
+#BSUB -e pleno_paper_%J.err
+
+set -e
+CONDA_ENV=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/envs/pleno_v100_min
+SCRIPTS_DIR=${SCRIPTS_DIR:-$HOME/Plenoptics/Scripts}
+OUT_DIR=${OUT_DIR:-/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/raw_data_extern/Plenoptics_geometryfixed/recon_out}
+PLANES=${PLANES:-"0"}
+
+source /dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/etc/profile.d/conda.sh
+conda activate "$CONDA_ENV"
+export XDG_CACHE_HOME=/tmp/${USER}_xdg CUDA_CACHE_PATH=/tmp/${USER}_cudacache MPLCONFIGDIR=/tmp/${USER}_mpl PYTHONUNBUFFERED=1
+mkdir -p "$XDG_CACHE_HOME" "$CUDA_CACHE_PATH" "$MPLCONFIGDIR"
+
+cd "$SCRIPTS_DIR"
+python -m plenoptic_recon run --recipe paper_260703 --planes $PLANES --out "$OUT_DIR"
