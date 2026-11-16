@@ -1,0 +1,27 @@
+#!/bin/bash
+#BSUB -J prep2_261020
+#BSUB -q hpc
+#BSUB -n 4
+#BSUB -R "span[hosts=1] rusage[mem=8GB]"
+#BSUB -W 4:00
+#BSUB -o /dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/handoff_2026-11/work/261020/logs/prep2_%J.log
+# 261020: flat row 0 fix (as run 2, from run 1), tile registration, refocus e30 for 261020 and,
+# as a calibration of the support depth rule, for run 2 (read-only use of run 2 data).
+set -euo pipefail
+B=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis
+H=$B/handoff_2026-11
+W=$H/work/261020
+C=$H/code/fibre-phantom-sim/Scripts/beamtime/run2_261012
+source /dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/etc/profile.d/conda.sh
+conda activate $B/envs/pleno_v100
+export MPLCONFIGDIR=/tmp/${USER}_mpl PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4
+mkdir -p "$MPLCONFIGDIR" $W/refocus $W/refocus_run2 $W/qc
+cd $W
+echo '{"flatsdone": 3161.0, "1": 3165.0, "2": 3200.0, "3": 3197.0, "4": 3193.0}' > data/cflat.json
+echo "=== 17 fix flat row 0 (reference run 1) $(date)"; python $C/17_fix_flat_row0.py data $B/sina_workspace_fast/beam261008/data
+echo "=== 03 tile registration $(date)";  python $C/03_tile_registration.py data qc
+echo "=== 07 refocus 261020 e30 $(date)"; python $C/07_refocus_stacks.py data refocus 30
+echo "=== 07 refocus run 2 e30 $(date)";  python $C/07_refocus_stacks.py $B/sina_workspace_fast/beam261012/data refocus_run2 30
+echo "=== sharpness run 2 $(date)";       python $C/../run3_261020/refocus_sharpness.py refocus_run2 30
+echo "=== sharpness 261020 $(date)";      python $C/../run3_261020/refocus_sharpness.py refocus 30
+echo "=== PREP2 DONE $(date)"

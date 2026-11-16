@@ -1,0 +1,28 @@
+#!/bin/bash
+#BSUB -J tilt261020
+#BSUB -q hpc
+#BSUB -n 4
+#BSUB -R "span[hosts=1] rusage[mem=8GB]"
+#BSUB -W 2:00
+#BSUB -o /dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/handoff_2026-11/work/261020/logs/tilt_%J.log
+# Fibre direction (04_fibre_direction.py) for runs 1, 2 and 261020 with the same script, plus a
+# three-row comparison figure of the e30 wz 5e6 reconstructions. Runs 1 and 2 are read only.
+set -euo pipefail
+B=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis
+W=$B/handoff_2026-11/work/261020
+C=$B/handoff_2026-11/code/fibre-phantom-sim/Scripts/beamtime/run2_261012
+F=$B/sina_workspace_fast
+source /dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/etc/profile.d/conda.sh
+conda activate $B/envs/pleno_v100
+export MPLCONFIGDIR=/tmp/${USER}_mpl PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4
+mkdir -p "$MPLCONFIGDIR" $W/fibredir/run1 $W/fibredir/run2 $W/fibredir/261020 $W/figures
+cd $W
+echo "=== 04 run 1 $(date)";   python $C/04_fibre_direction.py $F/beam261008/data fibredir/run1
+echo "=== 04 run 2 $(date)";   python $C/04_fibre_direction.py $F/beam261012/data fibredir/run2
+echo "=== 04 261020 $(date)";  python $C/04_fibre_direction.py data fibredir/261020
+echo "=== compare $(date)"
+python $C/../run3_261020/compare_runs_rows.py figures/compare_run1_run2_261020_e30_wz5e6.png \
+  $F/beam261008/results/e30_raw_wz5e6_fix "Run 1 (261008): tzs 0" \
+  $F/beam261012/results/e30_raw_wz5e6 "Run 2 (261012): tzs +8" \
+  results/e30_raw_wz5e6 "261020: tzs -7"
+echo "=== TILT DONE $(date)"

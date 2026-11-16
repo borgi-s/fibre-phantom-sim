@@ -1,0 +1,27 @@
+#!/bin/bash
+#BSUB -J prep261020
+#BSUB -q hpc
+#BSUB -n 4
+#BSUB -R "span[hosts=1] rusage[mem=8GB]"
+#BSUB -W 6:00
+#BSUB -o /dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/handoff_2026-11/work/261020/logs/prep_%J.log
+# 261020 (tilt run, tzs -7): beamtime steps 1 to 4 plus the run 2 flat row 0 check (CPU only).
+set -euo pipefail
+H=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/handoff_2026-11
+W=$H/work/261020
+C=$H/code/fibre-phantom-sim/Scripts/beamtime/run2_261012
+source /dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/etc/profile.d/conda.sh
+conda activate /dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/envs/pleno_v100
+export MPLCONFIGDIR=/tmp/${USER}_mpl PYTHONUNBUFFERED=1 OMP_NUM_THREADS=4
+mkdir -p "$MPLCONFIGDIR" $W/data $W/qc
+cd $W
+if [ ! -d raw/261020_plen_fullrun ]; then
+  echo "=== unzip $(date)"; mkdir -p raw; unzip -q $H/laptop_archive/raw/261020_plen_fullrun.zip -d raw
+fi
+echo "=== 01 load $(date)";        python $C/01_load_raw_to_npy.py raw data   # ROOT = folder that contains *_plen_fullrun
+echo "=== prep_motors $(date)";    python $C/prep_motors.py data
+echo "=== 02 qc $(date)";          python $C/02_quality_checks.py data qc
+echo "=== 12 badpix $(date)";      python $C/12_find_bad_pixels.py data
+echo "=== 16 flat row0 $(date)";   python $C/16_flat_row0_check.py data
+ls -la data
+echo "=== PREP DONE $(date)"

@@ -1,4 +1,4 @@
-# Beamtime exp1 scripts (run 1: 261008, run 2: 261012)
+# Beamtime exp1 scripts (run 1: 261008, run 2: 261012, tilt run: 261020)
 
 Analysis and reconstruction scripts for the two 2x2-tile plenoptic scans of a glass-fibre cube
 (21 x 21 grid per tile, 256 x 256 detector). `run1_261008/` and `run2_261012/` are as used for each
@@ -35,6 +35,28 @@ Figure and comparison scripts (not needed for the recon): `04` fibre direction, 
 `06` rotation sketch, `08` 3D tracks, `09` cube slices, `10` recon slices, `11` compare runs,
 `13` exposure vs 30 s, `14` 3D recon figures, `15` detector pattern; run 2 adds `18_compare_run1_run2.py`
 and `fig_setup_sketch.py`.
+
+## 261020 (tilt run, tzs -7): `run3_261020/`
+
+Same pipeline as run 2, scripts from `run2_261012/`; reconstructed 2026-11-16 in
+`analysis/handoff_2026-11/work/261020/`.
+
+1. `prep261020.bsub` (CPU): unzip the archive, steps 1 to 4, flat row 0 check.
+2. `prep2_261020.bsub` (CPU): `cflat.json` (from `qc/qc.json`), flat row 0 rebuilt from run 1
+   (same source transient as run 2), tile registration, refocus stacks for 261020 and run 2, and
+   `refocus_sharpness.py` (sharpness vs depth).
+3. Support depth: run 2 used FRONT -668 / BACK +288 um, i.e. the 0.9 crossings of its sharpness curve
+   (-640 / +300) minus 28 / 12 um; the same rule on 261020 (crossings -513 / +462) gives -541 / +450.
+4. `run261020.sh` (V100, 4 cards): pass 1 + support, then e30 at wz 1e6 / 5e6 / 2e7 / 1e8.
+   `--ys-c 0.98` = mean of the four tile-centre ys (the same rule gives 0.85 / 0.70 for runs 1 / 2).
+5. `tilt_261020.bsub`: `04_fibre_direction.py` for runs 1, 2 and 261020 plus `compare_runs_rows.py`
+   (one row per run); `side_cut_tilt.py` measures the tilt in the recon side cuts.
+
+Result: CNR as run 2 (2.61 at wz 5e6), but the fibres appear as streaks, not round dots. The view
+method finds its minimum on the edge of the view grid, so the tilt exceeds the steepest view
+(atan(19 x 10 / 1124.46) = 9.6 deg). Side cut: 9.8 deg; the same method reads 5.4 deg on run 1 where
+the views give 7.5 to 8.0 deg, so the tilt is about 13 to 14.5 deg (extrapolation from runs 1 and 2:
+14.5 deg).
 
 ## Dependencies
 
