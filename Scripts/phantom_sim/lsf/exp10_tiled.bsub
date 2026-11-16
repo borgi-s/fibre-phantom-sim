@@ -1,0 +1,60 @@
+#!/bin/bash
+# ==============================================================================
+# DTU HPC (LSF) -- Experiment 10: carbon-fibre feasibility, Option 2 (tiled acquisition)
+# SDD fixed at 1148 mm, M = 22 (SOD 52.2 mm, 2.5 um pixel at the sample, 640 um FOV on 256 px),
+# 2 x 2 lateral tiles (step 540 um) over a 1 mm diameter CF/epoxy rod, reconstructed JOINTLY
+# (4 x 441 projections in one geometry). Array-setup max half-angle kept at 9.66 deg.
+# Phantom: ~11.2k fibres, d = N(7, 0.3) um, fvf 0.55, independent waypoint wander, uniform
+# waviness step 0.33 um (local angle p99 5.0 deg, p90 3.4 deg), depth 510 um, voxel 2.5 um.
+# Attenuation at 12 keV: CF 2.60e-4 /um, epoxy 2.10e-4 /um. Poisson noise at I0 counts/pixel.
+# Array: 1 = clean + I0 12.5k (TV 0.5); 2 = I0 12.5k TV 5 and 50; 3 = I0 125k TV 0.5 and 5.
+# ==============================================================================
+# Submit with:   bsub < phantom_sim/lsf/exp10_tiled.bsub   (from sina_workspace)
+# ==============================================================================
+#
+#BSUB -J exp10-tiled[1-3]
+#BSUB -q gpua100
+#BSUB -gpu "num=1:mode=exclusive_process"
+#BSUB -W 6:00
+#BSUB -n 4
+#BSUB -R "rusage[mem=12GB]"
+#BSUB -R "span[hosts=1]"
+#BSUB -o logs/exp10-%J-%I.out
+#BSUB -e logs/exp10-%J-%I.err
+#BSUB -N
+
+set -euo pipefail
+
+WORKDIR="/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/sina_workspace"
+CONDA_ENV="/dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/envs/try_pleno"
+
+cd "${WORKDIR}"
+mkdir -p logs phantom_sim_results
+
+export XDG_CACHE_HOME="/tmp/${USER}_xdg"
+export CUDA_CACHE_PATH="/tmp/${USER}_cudacache"
+export MPLCONFIGDIR="/tmp/${USER}_mpl"
+mkdir -p "${XDG_CACHE_HOME}" "${CUDA_CACHE_PATH}" "${MPLCONFIGDIR}"
+
+CONDA_BASE="${CONDA_BASE:-$(dirname "$(dirname "$(command -v conda)")")}"
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${CONDA_ENV}"
+
+echo "Node: $(hostname)  array index ${LSB_JOBINDEX}"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+
+# 200 iterations (first run, job 29599871 task 1) was NOT converged: corr still rising linearly
+# (0.56 clean), 2.6 s/iteration on an A100 80GB. 1500 iterations ~ 65 min per recon.
+NITER=1500
+M="python -u -m phantom_sim.run_plenoptic_tiled --step-um 0.33 --n-iter ${NITER}"
+R=phantom_sim_results/exp10_tiled_it${NITER}
+
+$M --smoke --recon 0:0.5 --recon 1000:0.5 --out /tmp/${USER}_exp10_smoke_${LSB_JOBINDEX}
+
+case "${LSB_JOBINDEX}" in
+    1) $M --recon 0:0.5 --recon 12500:0.5 --out $R/set1 ;;
+    2) $M --recon 12500:5 --recon 12500:50 --out $R/set2 ;;
+    3) $M --recon 125000:0.5 --recon 125000:5 --out $R/set3 ;;
+esac
+
+echo "Done. Results in ${WORKDIR}/$R/set${LSB_JOBINDEX}"
