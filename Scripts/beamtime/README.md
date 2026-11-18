@@ -1,4 +1,4 @@
-# Beamtime exp1 scripts (run 1: 261008, run 2: 261012, tilt run: 261020)
+# Beamtime exp1 scripts (run 1: 261008, run 2: 261012, tilt run: 261020, run 3: 261113)
 
 Analysis and reconstruction scripts for the two 2x2-tile plenoptic scans of a glass-fibre cube
 (21 x 21 grid per tile, 256 x 256 detector). `run1_261008/` and `run2_261012/` are as used for each
@@ -80,3 +80,8 @@ the views give 7.5 to 8.0 deg, so the tilt is about 13 to 14.5 deg (extrapolatio
   written by hand from the `cflat` entry of the `02_quality_checks.py` output (`qc.json`); no script writes it.
 - Bad-pixel clusters (up to 7 pixels) are repaired by a fill from good neighbours, not a 3x3 median
   (the median left clipped values that focused into bright dots).
+
+## 261113 (glass-fibre bar, run 3): `rod_261113/`
+
+Analysis, whole-bar reconstruction and beam-hardening scripts for the 30 mm glass-fibre bar scanned in four
+stepped volumes. See `rod_261113/README.md` for the layout, run order and the `ROD261113_ROOT` variable.
