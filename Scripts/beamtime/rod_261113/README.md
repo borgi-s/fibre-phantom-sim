@@ -4,7 +4,8 @@ Scan 261113: a square glass-fibre bar (about 1.27 x 1.09 mm cross-section, 30 mm
 length with the plenoptic array. Four volumes V0..V3 were taken with the bar stepped along the beam at
 xs = 117.0 / 120.75 / 124.5 / 128.25 mm (measured xs step 3.710 mm), each on a 21 x 21 grid, M about 9.5.
 Because the bar is much longer than the in-focus slab, the reconstruction models the whole bar
-(known prism outside the slab, free thin planes elsewhere) and corrects beam hardening.
+(a 1.2 mm slab at 5 um around the focal plane, the rest of the bar as free 5 um x 0.1 mm thin planes with a
+matched projector, a polychromatic g(L) for beam hardening, per-view background and per-view shifts).
 
 ## Layout
 
@@ -37,6 +38,10 @@ Always run with `python -I` from the script's own folder.
 6. `analysis/r01..r11`: recon diagnostics and comparisons (residual maps, slices, wz comparison, comparison
    with the 260703 reference, shift map, split-half, dots region, tilt map, voxel-size comparison, noise
    floor, variant comparison). Each takes the recon results directory as first argument; see its docstring.
+   `r12_splithalf_diag.py`, `r13_volume_registration.py`, `r14_splithalf_crops.py` (args: results dir, output
+   file) and `r15_splithalf_figure.py DIR`: joint vs single split-half diagnostics (signal / noise per period,
+   cross-volume registration, figure). Result 2026-11-18: the joint recon blurs (fibre-band rho_half V0 0.899
+   joint vs 0.915 single), so the single-volume recons are the final set.
 7. `beam_hardening/`: `b01_load_itot.py RAW OUT` (integrated ToT), `b00_*` checks, `b02_flats.py`,
    `b03_reduce.py` (and `b03b_merge.py` to merge per-volume partials), `b04_data_tests.py`,
    `b05_poly_fits.py`, `b06_floor_tests.py`, `b07_plot_gm_style.py` (figure).
