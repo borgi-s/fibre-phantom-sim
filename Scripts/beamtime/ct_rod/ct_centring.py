@@ -27,44 +27,85 @@ NAN_RUN_MAX = 2         # longest NaN run in a profile that is interpolated
 SHORT_RAMP_DCHI2 = 4.0  # misfit allowance (noise variances) when choosing the ramp length
 
 
+PLATEAU_PX = 40         # inward reach (px) of the local plateau that sets a side's window
+PLATEAU_DROP = 0.1      # ...extended while the boxcar stays within this * a_max of the ramp line
+EDGE_UNSURE_PX = 2.0    # [0.2, 0.6] vs [0.1, 0.4] window edges differing more: uncertain
+
+
+def _ramp_line(a, s, lv, f_lo, f_hi):
+    """Line fitted to the raw ramp samples between f_lo*lv and f_hi*lv (None if < 3)."""
+    n = len(a)
+    above_lo, above_hi = np.flatnonzero(s >= f_lo * lv), np.flatnonzero(s >= f_hi * lv)
+    if above_lo.size == 0 or above_hi.size == 0:
+        return None
+    idx = np.arange(above_lo[0], above_hi[0])
+    if idx.size < 3:
+        return None
+    line = np.polyfit(idx, a[idx], 1)
+    if line[0] <= 0:
+        return None
+    x2, x6 = (f_lo * lv - line[1]) / line[0], (f_hi * lv - line[1]) / line[0]
+    idx2 = np.arange(max(int(np.ceil(x2)), 0), min(int(np.floor(x6)), n - 1) + 1)
+    if idx2.size < 3:
+        return None
+    line = np.polyfit(idx2, a[idx2], 1)
+    return line if line[0] > 0 else None
+
+
+def _left_edge_info(a, amax):
+    """(edge, uncertain) for the outer ramp of attenuation a from the left; see _left_edge."""
+    nan = float("nan")
+    if np.mean(a[:3]) > END_TOUCH_FRAC * amax:
+        return nan, False                                # bar reaches the detector end
+    s = np.convolve(a, np.ones(SMOOTH_PX) / SMOOTH_PX, mode="same")
+    above1 = np.flatnonzero(s >= 0.1 * amax)
+    if above1.size == 0:
+        return nan, False
+    # local plateau: a real bar view can sit well below the global a_max next to one edge
+    # (shoulder), which would put a global-level window on the shoulder, not the ramp
+    k1 = int(above1[0])
+    lv = float(np.max(s[k1:k1 + PLATEAU_PX + 1]))
+    line = _ramp_line(a, s, lv, 0.2, 0.6)
+    if line is not None:
+        # a ramp longer than 40 px (diagonal view) still follows the fitted line beyond
+        # the reach: raise the level to the max before s leaves the line (the knee)
+        seg = s[k1:]
+        off = np.flatnonzero(seg < np.polyval(line, np.arange(k1, len(s))) - PLATEAU_DROP * amax)
+        knee = int(off[0]) if off.size else len(seg)
+        if knee > 0 and np.max(seg[:knee]) > lv:
+            lv = float(np.max(seg[:knee]))
+            line = _ramp_line(a, s, lv, 0.2, 0.6)
+    if line is None:                                     # step or short ramp
+        above2 = np.flatnonzero(s >= 0.2 * lv)
+        if above2.size == 0:
+            return nan, False
+        k0 = max(int(above2[0]) - SMOOTH_PX, 0)
+        hit = np.flatnonzero(a[k0:] >= 0.5 * lv)
+        if hit.size == 0 or k0 + hit[0] == 0:
+            return nan, False
+        return _short_ramp_edge(a, lv, k0 + int(hit[0])), False
+    x0 = float(-line[1] / line[0])
+    if x0 < 0:
+        return nan, False                                # edge beyond the detector end
+    alt = _ramp_line(a, s, lv, 0.1, 0.4)
+    unsure = alt is not None and abs(-alt[1] / alt[0] - x0) > EDGE_UNSURE_PX
+    return x0, bool(unsure)
+
+
 def _left_edge(a, amax):
     """Zero crossing (index units) of the outer ramp of attenuation a from the left.
 
-    a is air-corrected (air = 0). The ramp window is located on a 7-px boxcar copy
-    (first crossings of 0.2 and 0.6 a_max), a line is fitted to the RAW samples in that
-    window, the window is re-set to where that line lies in [0.2, 0.6] a_max and the raw
-    samples are fitted again; the edge is the line's zero crossing. A ramp with fewer
-    than 3 samples in that window (near face-on) goes to _short_ramp_edge.
+    a is air-corrected (air = 0). The window levels come from the LOCAL plateau p_side
+    (max of a 7-px boxcar copy within 40 px inward of its first crossing of 0.1 a_max;
+    raised to the max before the knee where the boxcar falls 0.1 a_max below the fitted
+    ramp line, for a ramp longer than 40 px as in a diagonal view). The ramp window is located on the boxcar copy (first crossings of 0.2 and 0.6 p_side),
+    a line is fitted to the RAW samples in that window, the window is re-set to where
+    that line lies in [0.2, 0.6] p_side and the raw samples are fitted again; the edge is
+    the line's zero crossing. A ramp with fewer than 3 samples in that window (near
+    face-on) goes to _short_ramp_edge. _left_edge_info also flags the edge as uncertain
+    if a [0.1, 0.4] p_side window moves it by more than 2 px.
     """
-    n = len(a)
-    if np.mean(a[:3]) > END_TOUCH_FRAC * amax:
-        return float("nan")                              # bar reaches the detector end
-    s = np.convolve(a, np.ones(SMOOTH_PX) / SMOOTH_PX, mode="same")
-    above2, above6 = np.flatnonzero(s >= 0.2 * amax), np.flatnonzero(s >= 0.6 * amax)
-    if above2.size == 0 or above6.size == 0:
-        return float("nan")
-    idx = np.arange(above2[0], above6[0])
-    line = None
-    if idx.size >= 3:
-        line = np.polyfit(idx, a[idx], 1)
-        if line[0] > 0:
-            x2, x6 = (0.2 * amax - line[1]) / line[0], (0.6 * amax - line[1]) / line[0]
-            idx2 = np.arange(max(int(np.ceil(x2)), 0), min(int(np.floor(x6)), n - 1) + 1)
-            if idx2.size >= 3:
-                line = np.polyfit(idx2, a[idx2], 1)
-            else:
-                line = None
-        else:
-            line = None
-    if line is None:                                     # step or short ramp
-        k0 = max(int(above2[0]) - SMOOTH_PX, 0)
-        hit = np.flatnonzero(a[k0:] >= 0.5 * amax)
-        if hit.size == 0 or k0 + hit[0] == 0:
-            return float("nan")
-        return _short_ramp_edge(a, amax, k0 + int(hit[0]))
-    slope, icpt = line
-    x0 = -icpt / slope if slope > 0 else float("nan")
-    return float(x0) if x0 >= 0 else float("nan")  # edge beyond the detector end
+    return _left_edge_info(a, amax)[0]
 
 
 def _short_ramp_edge(a, amax, k):
@@ -138,11 +179,13 @@ def bar_edges_info(profile):
     """Silhouette edges plus diagnostics; see bar_edges.
 
     Returns a dict with left, right (px, NaN if not measured), air_T (transmission of
-    the air baseline that was removed), amax (bar attenuation above air) and flag
-    ("" or "no bar contrast" or "NaN profile").
+    the air baseline that was removed), amax (bar attenuation above air), flag
+    ("" or "no bar contrast" or "NaN profile") and uncertain_left / uncertain_right
+    (True if a [0.1, 0.4] instead of [0.2, 0.6] plateau window moves that edge > 2 px).
     """
     nan = float("nan")
-    out = {"left": nan, "right": nan, "air_T": nan, "amax": nan, "flag": ""}
+    out = {"left": nan, "right": nan, "air_T": nan, "amax": nan, "flag": "",
+           "uncertain_left": False, "uncertain_right": False}
     p = _fill_nan(np.asarray(profile, float))
     if p is None:
         out["flag"] = "NaN profile"
@@ -160,8 +203,8 @@ def bar_edges_info(profile):
         if not amax > MIN_CONTRAST:
             out.update(air_T=float(np.exp(-air)), amax=amax, flag="no bar contrast")
             return out
-        left = _left_edge(ab, amax)
-        r = _left_edge(ab[::-1], amax)
+        left, unsure_l = _left_edge_info(ab, amax)
+        r, unsure_r = _left_edge_info(ab[::-1], amax)
         right = nan if np.isnan(r) else float(len(p) - 1 - r)
         outer = np.zeros(len(p), bool)
         if np.isfinite(left):
@@ -174,7 +217,8 @@ def bar_edges_info(profile):
         if abs(new - air) < 1e-4:
             break
         air = new
-    out.update(left=left, right=right, air_T=float(np.exp(-used)), amax=amax)
+    out.update(left=left, right=right, air_T=float(np.exp(-used)), amax=amax,
+               uncertain_left=unsure_l, uncertain_right=unsure_r)
     return out
 
 
@@ -185,8 +229,8 @@ def bar_edges(profile, level=None):
     the outer ramp of a is linear and its zero crossing is the true silhouette edge for
     any mu. The air level of a (median of the samples outside the bar) is subtracted
     first, so a global brightness drift or a stale flat does not move the edges. Per side
-    the ramp window ([0.2, 0.6]*a_max, a_max = 95th percentile of a above air) is found
-    on a smoothed copy and a line is fitted to the raw samples (robust to Poisson noise);
+    the ramp window ([0.2, 0.6] of the local plateau next to that edge, see _left_edge) is
+    found on a smoothed copy and a line is fitted to the raw samples (robust to Poisson noise);
     a near face-on step edge is fitted with a pixel-integrated short-ramp model. An
     edge is NaN if the outermost detector samples on that side already have a > 0.05*a_max (bar reaches
     the detector end), if the extrapolated edge lies outside the detector, if a_max is
@@ -443,7 +487,7 @@ def _cmd_centre(a):
     w_hi = np.hypot(BAR_A_MM, BAR_B_MM) * scale * 1.05   # 240.4 px at M 7.9, +5 %
     print(f"{'angle':>6} {'left':>8} {'right':>8} {'centre':>8} {'width_um':>9} "
           f"{'marg_L':>7} {'marg_R':>7} {'air_T':>6}  status")
-    centres, widths, any_fail, mL, mR = {}, {}, False, [], []
+    centres, widths, any_fail, mL, mR, any_unsure = {}, {}, False, [], [], False
     for ang, p in zip(angles, paths):
         info = bar_edges_info(horiz_profile(_T(p, a), a.band, a.horiz_axis))
         left, right = info["left"], info["right"]
@@ -455,6 +499,10 @@ def _cmd_centre(a):
         centre, width = (left + right) / 2, right - left
         centres[ang], widths[ang] = centre, width
         status = "OK" if ok else "FAIL"
+        sides = [s for s, k in (("L", "uncertain_left"), ("R", "uncertain_right")) if info[k]]
+        if sides:
+            status += f" EDGE?({''.join(sides)})"
+            any_unsure = True
         if info["flag"]:
             status += f" ({info['flag'].upper()})"
         elif np.isfinite(width) and not w_lo <= width <= w_hi:
@@ -467,6 +515,9 @@ def _cmd_centre(a):
     print("air_T = transmission of the air outside the bar (should be ~1.000; "
           "far from 1 means a stale flat or a beam drift, the edges are corrected for it)")
     print("widths may read up to ~5 % large from beam hardening (safe side)")
+    if any_unsure:
+        print("EDGE?(L/R) = that edge moves > 2 px between a [0.2, 0.6] and a [0.1, 0.4] "
+              "ramp window (curved ramp or shoulder); the number is printed but check it")
     try:
         o = concentric_offsets(centres, a.m)
     except ValueError as e:

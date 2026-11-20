@@ -1,4 +1,4 @@
-import math, numpy as np, pytest
+import math, os, numpy as np, pytest
 import ct_centring as cc
 from synth import bar_profile
 
@@ -330,6 +330,50 @@ def test_cli_face_prints_offset_from_centre_row(tmp_path, capsys):
     out = capsys.readouterr().out
     assert f"= {(99.5 - 127.5) * 0.055 / 7.9:+.4f} mm from the centre row" in out
     assert "zscale" in out
+
+def _shoulder_profile(kind, l0=40.0, r0=210.0, amax=0.5):
+    """Bar attenuation lower next to the right edge than the left one (as on real views).
+
+    "decay6"/"decay5": trapezoid (20 / 10 px ramps) times a linear decay from 1 at l0 to
+    0.6 / 0.5 at r0; "step": 20 px ramp up to a 10 px shoulder at 0.58 a_max, then a 15 px
+    rise to a_max (the global-level window used to overshoot this by ~2 px)."""
+    x = np.arange(256, dtype=float)
+    if kind == "step":
+        a = np.interp(x, [l0, l0 + 20, r0 - 45, r0 - 30, r0 - 20, r0],
+                      [0, amax, amax, 0.58 * amax, 0.58 * amax, 0], left=0, right=0)
+        return np.exp(-a)
+    ramp, low = (20.0, 0.6) if kind == "decay6" else (10.0, 0.5)
+    trap = amax * np.clip(np.minimum(x - l0, r0 - x) / ramp, 0.0, 1.0)
+    return np.exp(-trap * (1.0 + (low - 1.0) * (x - l0) / (r0 - l0)))
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("kind", ["decay6", "decay5", "step"])
+def test_edges_asymmetric_shoulder(kind, flip):
+    p = _shoulder_profile(kind)
+    i = cc.bar_edges_info(p[::-1] if flip else p)
+    l, r = (255 - i["right"], 255 - i["left"]) if flip else (i["left"], i["right"])
+    assert l == pytest.approx(40.0, abs=1.0) and r == pytest.approx(210.0, abs=1.0)
+    assert not i["uncertain_left"] and not i["uncertain_right"]
+
+def test_cli_centre_prints_edge_uncertain(tmp_path, capsys, monkeypatch):
+    flat, imgs = _write_set(tmp_path, (0, 90, 180, 270))
+    real = cc.bar_edges_info
+    monkeypatch.setattr(cc, "bar_edges_info", lambda p: {**real(p), "uncertain_right": True})
+    cc.main(_args(flat, imgs))
+    out = capsys.readouterr().out
+    assert "EDGE?(R)" in out and "ramp window" in out and "ys move" in out
+
+REAL_DIR = (r"C:\Users\borgi\AppData\Local\Temp\claude\c86f349b9c746c89"
+            r"\3491cfe5-266f-4de3-aa08-0902863d4253\scratchpad\data_261120_test_001\261120_test_000")
+REAL_IMG = os.path.join(REAL_DIR, "Ctr_a000_e10s_26_11_20_10_51_43_Event.txt")
+REAL_FLAT = os.path.join(REAL_DIR, "CtrlFlat_e10s_26_11_20_10_21_12_Event.txt")
+
+@pytest.mark.skipif(not (os.path.exists(REAL_IMG) and os.path.exists(REAL_FLAT)),
+                    reason="real 2026-11-20 CT rod data not available")
+def test_real_view_tzs0_edges():
+    T = cc.transmission(cc.read_event(REAL_IMG), cc.read_event(REAL_FLAT), 10.0, 10.0)
+    i = cc.bar_edges_info(cc.horiz_profile(T, (20, 170), 0))
+    assert 33.0 <= i["left"] <= 36.5 and 221.0 <= i["right"] <= 225.0, i
 
 def test_ystep_no_shift_warns(tmp_path, capsys):
     flat, imgs = _write_set(tmp_path, (0, 0), phi=0, off=(0, 0))
