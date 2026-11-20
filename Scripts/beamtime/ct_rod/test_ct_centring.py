@@ -86,3 +86,89 @@ def test_concentric_offsets_missing_angle_raises():
 def test_concentric_offsets_duplicate_angle_raises():
     with pytest.raises(ValueError, match="duplicate"):
         cc.concentric_offsets({0: 1.0, 360: 2.0, 90: 1.0, 180: 1.0, 270: 1.0})
+
+
+def test_face_edge_single_transition():
+    v = np.ones(256); v[140:] = 0.3
+    assert cc.face_edge(v) == pytest.approx(139.5, abs=0.1)
+
+def test_face_edge_raises_without_or_with_two_transitions():
+    with pytest.raises(ValueError): cc.face_edge(np.ones(256))
+    v = np.ones(256); v[60:120] = 0.3
+    with pytest.raises(ValueError): cc.face_edge(v)
+
+def test_shift_and_m():
+    p = bar_profile(0, 0, 0, 0)
+    q = np.interp(np.arange(256) - 28.73, np.arange(256), p)
+    s = cc.image_shift_px(p, q)
+    assert s == pytest.approx(28.73, abs=0.1)
+    assert cc.m_from_shift(s, 0.200) == pytest.approx(7.9, rel=0.005)
+
+def test_zs_scale():
+    assert cc.zs_scale(100.0, 100.0 + 0.5 * 7.9 / 0.055, 0.5) == pytest.approx(1.0, abs=1e-6)
+
+def test_transmission_and_profile():
+    img = np.full((256, 256), 500.0); flat = np.full((256, 256), 1000.0); flat[0, 0] = 0
+    T = cc.transmission(img, flat, 10.0, 10.0)
+    assert np.isnan(T[0, 0]) and T[5, 5] == pytest.approx(0.5)
+    assert cc.horiz_profile(T, (100, 156), 0).shape == (256,)
+    assert cc.horiz_profile(T, (100, 156), 1).shape == (256,)
+
+def _write_set(tmp_path, angles, phi=15, off=(0.03, -0.02)):
+    flat = tmp_path / "CFlat_e10s_26_11_13_10_00_00_Event.txt"
+    np.savetxt(flat, np.full((256, 256), 1000, dtype=np.int64), fmt="%d")
+    imgs = []
+    for k, t in enumerate(angles):
+        p = tmp_path / f"Ctr_a{t:03d}_e10s_26_11_13_10_01_{k:02d}_Event.txt"
+        prof = bar_profile(t, phi, *off)
+        np.savetxt(p, np.rint(1000 * np.tile(prof[:, None], (1, 256))).astype(np.int64), fmt="%d")
+        imgs.append((t, p))
+    return flat, imgs
+
+def _args(flat, imgs, *extra):
+    return ["centre", "--flat", str(flat), *sum((["--img", f"{t}:{p}"] for t, p in imgs), []), *extra]
+
+def test_cli_centre_on_synthetic_files(tmp_path, capsys):
+    flat, imgs = _write_set(tmp_path, range(0, 360, 45))
+    assert cc.main(_args(flat, imgs)) == 0
+    out = capsys.readouterr().out
+    assert "phi" in out and "ys move" in out and "FAIL" not in out
+    assert "phi: 15." in out or "phi: 14.9" in out
+
+def test_cli_centre_four_views_no_phi(tmp_path, capsys):
+    flat, imgs = _write_set(tmp_path, (0, 90, 180, 270))
+    cc.main(_args(flat, imgs))
+    out = capsys.readouterr().out
+    assert "ys move" in out and "needs the 45 deg views" in out
+
+def test_cli_isolated_mode_subprocess(tmp_path):
+    import subprocess, sys, os
+    flat, imgs = _write_set(tmp_path, (0, 90, 180, 270))
+    script = os.path.join(os.path.dirname(cc.__file__), "ct_centring.py")
+    r = subprocess.run([sys.executable, "-I", script, *_args(flat, imgs)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "ys move" in r.stdout
+
+def test_cli_ystep_and_face_and_zscale(tmp_path, capsys):
+    flat, imgs = _write_set(tmp_path, (0, 0), phi=0, off=(0, 0))
+    a = imgs[0][1]
+    p = bar_profile(0, 0, 0, 0)
+    q = np.interp(np.arange(256) - 28.73, np.arange(256), p)
+    b = tmp_path / "Sh_e10s_26_11_13_10_02_00_Event.txt"
+    np.savetxt(b, np.rint(1000 * np.tile(q[:, None], (1, 256))).astype(np.int64), fmt="%d")
+    assert cc.main(["ystep", "--flat", str(flat), "--a", str(a), "--b", str(b), "--dys", "0.2"]) == 0
+    out = capsys.readouterr().out
+    assert "moved axis: 0" in out and "M = 7.9" in out
+    # face: bar occupies top rows along axis 1 (vertical), step at row 140
+    def face_file(name, row):
+        im = np.full((256, 256), 1000); im[:, row:] = 300
+        f = tmp_path / name
+        np.savetxt(f, im, fmt="%d")
+        return f
+    fa, fb = face_file("Fa_e10s_26_11_13_10_03_00_Event.txt", 100), face_file("Fb_e10s_26_11_13_10_03_01_Event.txt", 100 + 55)
+    assert cc.main(["face", "--flat", str(flat), "--img", str(fa)]) == 0
+    assert "99.50" in capsys.readouterr().out
+    dz = 55 * 0.055 / 7.9
+    assert cc.main(["zscale", "--flat", str(flat), "--a", str(fa), "--b", str(fb), "--dzs", f"{dz}"]) == 0
+    assert "1.0000" in capsys.readouterr().out
