@@ -114,13 +114,13 @@ def test_transmission_and_profile():
     assert cc.horiz_profile(T, (100, 156), 0).shape == (256,)
     assert cc.horiz_profile(T, (100, 156), 1).shape == (256,)
 
-def _write_set(tmp_path, angles, phi=15, off=(0.03, -0.02)):
+def _write_set(tmp_path, angles, phi=15, off=(0.03, -0.02), **kw):
     flat = tmp_path / "CFlat_e10s_26_11_13_10_00_00_Event.txt"
     np.savetxt(flat, np.full((256, 256), 1000, dtype=np.int64), fmt="%d")
     imgs = []
     for k, t in enumerate(angles):
         p = tmp_path / f"Ctr_a{t:03d}_e10s_26_11_13_10_01_{k:02d}_Event.txt"
-        prof = bar_profile(t, phi, *off)
+        prof = bar_profile(t, phi, *off, **kw)
         np.savetxt(p, np.rint(1000 * np.tile(prof[:, None], (1, 256))).astype(np.int64), fmt="%d")
         imgs.append((t, p))
     return flat, imgs
@@ -137,7 +137,7 @@ def test_cli_centre_on_synthetic_files(tmp_path, capsys):
 
 def test_cli_centre_four_views_no_phi(tmp_path, capsys):
     flat, imgs = _write_set(tmp_path, (0, 90, 180, 270))
-    cc.main(_args(flat, imgs))
+    assert cc.main(_args(flat, imgs)) == 0
     out = capsys.readouterr().out
     assert "ys move" in out and "needs the 45 deg views" in out
 
@@ -172,3 +172,44 @@ def test_cli_ystep_and_face_and_zscale(tmp_path, capsys):
     dz = 55 * 0.055 / 7.9
     assert cc.main(["zscale", "--flat", str(flat), "--a", str(fa), "--b", str(fb), "--dzs", f"{dz}"]) == 0
     assert "1.0000" in capsys.readouterr().out
+
+
+def test_transmission_different_exposures():
+    img = np.full((256, 256), 500.0); flat = np.full((256, 256), 1000.0)
+    assert cc.transmission(img, flat, 5.0, 10.0)[3, 3] == pytest.approx(1.0)
+    assert cc.transmission(img, flat, 10.0, 5.0)[3, 3] == pytest.approx(0.25)
+
+def test_horiz_profile_nan_row_and_hot_pixel():
+    T = np.full((256, 256), 0.5); T[5, :] = np.nan; T[7, 120] = 50.0
+    for ax, Tx in ((0, T), (1, T.T)):
+        pr = cc.horiz_profile(Tx, (100, 156), ax)
+        assert np.isnan(pr[5]) and pr[7] == pytest.approx(0.5) and pr[6] == pytest.approx(0.5)
+
+def test_cli_centre_truncated_prints_trunc_fail(tmp_path, capsys):
+    flat, imgs = _write_set(tmp_path, (0, 90, 180, 270), off=(0.30, 0.0))
+    assert cc.main(_args(flat, imgs)) == 1
+    out = capsys.readouterr().out
+    assert "TRUNC" in out and "FAIL" in out
+    assert "offsets unavailable (truncated view at" in out
+    assert "nan" not in out.lower() and "screw offsets" not in out
+
+def test_cli_ys_sign_flips_move(tmp_path, capsys):
+    flat, imgs = _write_set(tmp_path, (0, 90, 180, 270), axis_px=117.5)
+    def ys(*extra):
+        cc.main(_args(flat, imgs, *extra))
+        line = [l for l in capsys.readouterr().out.splitlines() if l.startswith("ys move")][0]
+        return float(line.split(":")[1].split()[0])
+    p, n = ys(), ys("--ys-sign", "-1")
+    assert p == pytest.approx(10 * 0.055 / 7.9, abs=0.002) and n == pytest.approx(-p)
+
+def test_negative_image_shift():
+    p = bar_profile(0, 0, 0, 0)
+    q = np.interp(np.arange(256) + 28.73, np.arange(256), p)
+    assert cc.image_shift_px(p, q) == pytest.approx(-28.73, abs=0.1)
+
+def test_ystep_no_shift_warns(tmp_path, capsys):
+    flat, imgs = _write_set(tmp_path, (0, 0), phi=0, off=(0, 0))
+    assert cc.main(["ystep", "--flat", str(flat), "--a", str(imgs[0][1]), "--b", str(imgs[1][1]),
+                    "--dys", "0.2"]) == 0
+    out = capsys.readouterr().out
+    assert "no shift detected" in out and "moved axis" not in out

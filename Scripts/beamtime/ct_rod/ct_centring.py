@@ -2,6 +2,7 @@
 import argparse
 import os
 import re
+import warnings
 
 import numpy as np
 
@@ -171,11 +172,16 @@ def transmission(img, flat, t_img, t_flat):
 
 
 def horiz_profile(T, band, horiz_axis=0):
-    """nanmean over the vertical band (lo, hi); 256 values along horiz_axis."""
+    """nanmedian over the vertical band (lo, hi); 256 values along horiz_axis.
+
+    The median keeps a hot or dead pixel from skewing the profile; a row that is NaN
+    throughout the band gives NaN."""
     lo, hi = band
-    if horiz_axis == 0:
-        return np.nanmean(T[:, lo:hi], axis=1)
-    return np.nanmean(T[lo:hi, :], axis=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        if horiz_axis == 0:
+            return np.nanmedian(T[:, lo:hi], axis=1)
+        return np.nanmedian(T[lo:hi, :], axis=0)
 
 
 def face_edge(vprofile):
@@ -246,6 +252,9 @@ def _cmd_ystep(a):
           for ax in (0, 1)}
     for ax in (0, 1):
         print(f"shift along axis {ax}: {sh[ax]:+.3f} px")
+    if max(abs(v) for v in sh.values()) < 0.5:
+        print("no shift detected on either axis (both |shift| < 0.5 px)")
+        return 0
     ax = max(sh, key=lambda k: abs(sh[k]))
     print(f"moved axis: {ax}  sign: {'+' if sh[ax] >= 0 else '-'}  "
           f"M = {m_from_shift(sh[ax], a.dys):.3f}")
@@ -281,6 +290,11 @@ def _cmd_centre(a):
         o = concentric_offsets(centres, a.m)
     except ValueError as e:
         print(f"offsets unavailable: {e}")
+        return 1
+    bad = [ang for ang in centres if not np.isfinite(centres[ang])]
+    if bad:
+        print("offsets unavailable (truncated view at "
+              + ", ".join(f"{x:g}" for x in bad) + ")")
         return 1
     print(f"screw offsets (um): a {o['s_a_um']:+.1f}  b {o['s_b_um']:+.1f}")
     print(f"axis: {o['axis_px']:.2f} px (a/b mismatch {o['axis_mismatch_px']:+.2f} px)")
