@@ -207,6 +207,130 @@ def test_negative_image_shift():
     q = np.interp(np.arange(256) + 28.73, np.arange(256), p)
     assert cc.image_shift_px(p, q) == pytest.approx(-28.73, abs=0.1)
 
+def _noisy(p, rng, F=600, nrow=56):
+    """Band profile from Poisson image and Poisson flat (F counts per pixel in air)."""
+    img = rng.poisson(F * np.tile(p[:, None], (1, nrow)))
+    flat = rng.poisson(F * np.ones((256, nrow)))
+    return cc.horiz_profile(cc.transmission(img, flat, 10.0, 10.0), (0, nrow), 0)
+
+@pytest.mark.parametrize("theta", [23.0 + 40.64, 0.0])     # diagonal view, theta 0
+def test_edges_poisson_noise(theta):
+    p = bar_profile(theta, 23.0, 0, 0, mu_per_mm=0.4)
+    l0, r0 = cc.bar_edges(p)
+    rng = np.random.default_rng(20261120)
+    e = np.array([cc.bar_edges(_noisy(p, rng)) for _ in range(150)])
+    assert not np.isnan(e).any()
+    assert np.std(e[:, 0] - l0) < 1.5 and np.std(e[:, 1] - r0) < 1.5
+    assert np.std(e.mean(axis=1) - (l0 + r0) / 2) < 1.0
+
+@pytest.mark.parametrize("drift", [-0.03, 0.03])
+@pytest.mark.parametrize("mu", [0.4, 1.2])
+@pytest.mark.parametrize("theta", [23.0 + 40.64, 0.0])
+def test_edges_ignore_brightness_drift(theta, mu, drift):
+    p = bar_profile(theta, 23.0, 0, 0, mu_per_mm=mu)
+    l0, r0 = cc.bar_edges(p)
+    i = cc.bar_edges_info(p * (1 + drift))
+    assert i["left"] == pytest.approx(l0, abs=0.5) and i["right"] == pytest.approx(r0, abs=0.5)
+    assert i["air_T"] == pytest.approx(1 + drift, abs=1e-3)
+
+def test_edges_one_nan_sample_interpolated():
+    p = bar_profile(30, 0, 0, 0)
+    l0, r0 = cc.bar_edges(p)
+    q = p.copy(); q[200] = np.nan
+    with pytest.warns(UserWarning, match="interpolated 1"):
+        l, r = cc.bar_edges(q)
+    assert l == pytest.approx(l0, abs=0.1) and r == pytest.approx(r0, abs=0.1)
+    q[100:110] = np.nan
+    with pytest.warns(UserWarning, match="NaN run"):
+        assert all(math.isnan(x) for x in cc.bar_edges(q))
+
+def test_air_only_profile_no_contrast():
+    rng = np.random.default_rng(5)
+    for _ in range(5):
+        i = cc.bar_edges_info(_noisy(np.ones(256), rng))
+        assert math.isnan(i["left"]) and math.isnan(i["right"])
+        assert i["flag"] == "no bar contrast"
+
+def test_cli_centre_flags_suspect_width(tmp_path, capsys):
+    flat, imgs = _write_set(tmp_path, range(0, 360, 45), off=(0, 0))
+    cc.main(_args(flat, imgs))
+    assert "SUSPECT" not in capsys.readouterr().out
+    cc.main(_args(flat, imgs, "--m", "6.0"))        # wrong M: widths look too large
+    out = capsys.readouterr().out
+    assert "SUSPECT" in out and "beam hardening" in out and "air_T" in out
+
+def test_cli_centre_copyable_moves(tmp_path, capsys):
+    import re
+    flat, imgs = _write_set(tmp_path, range(0, 360, 45), off=(0.010, -0.005), axis_px=122.5)
+    cc.main(_args(flat, imgs))
+    out = capsys.readouterr().out
+    assert re.search(r"ys move: \+0\.0348 mm .*umvr ys \+0\.0348", out)
+    ma = re.search(r"a = screw sideways at tzs 0: bar centre ([+-][\d.]+) um toward higher "
+                   r"column; move it ([+-][\d.]+) um", out)
+    mb = re.search(r"b = screw sideways at tzs 90: bar centre ([+-][\d.]+) um toward higher "
+                   r"column; move it ([+-][\d.]+) um", out)
+    assert float(ma[1]) == pytest.approx(10.0, abs=1.0) and float(ma[2]) == -float(ma[1])
+    assert float(mb[1]) == pytest.approx(-5.0, abs=1.0) and float(mb[2]) == -float(mb[1])
+    assert re.search(r"equal worst margins .*umvr ys [+-]\d\.\d{4}", out)
+
+def _vertex_width(theta, phi, cham):
+    a, b = cc.BAR_A_MM / 2, cc.BAR_B_MM / 2
+    pts = np.array([(a, b), (-a, b), (-a, -b), (a - cham, -b), (a, -b + cham)])
+    al = np.deg2rad(theta - phi)
+    x = pts[:, 0] * np.cos(al) - pts[:, 1] * np.sin(al)
+    return x.max() - x.min()
+
+@pytest.mark.parametrize("cham", [0.1, 0.2])
+@pytest.mark.parametrize("phi", [12.0, 63.0])
+def test_cli_chamfer_widest_angles_contained(tmp_path, capsys, phi, cham):
+    flat, imgs = _write_set(tmp_path, range(0, 360, 45), phi=phi, off=(0, 0),
+                            mu_per_mm=0.8, chamfer_mm=cham)
+    cc.main(_args(flat, imgs))
+    out = capsys.readouterr().out
+    line = [l for l in out.splitlines() if l.startswith("widest angles")][0]
+    rec = np.array([float(x) for x in line.split(":")[1].split(",")])
+    th = np.arange(0.0, 180.0, 0.02)
+    best = th[np.argmax([_vertex_width(t, phi, cham) for t in th])]
+    d = np.abs((rec - best + 90.0) % 180.0 - 90.0)
+    assert d.min() < 1.5, (best, rec, out)
+
+def _write_profile(path, prof):
+    np.savetxt(path, np.rint(1000 * np.tile(prof[:, None], (1, 256))).astype(np.int64), fmt="%d")
+
+@pytest.mark.parametrize("dys", [0.2, -0.2])
+def test_cli_ystep_edges_face_on_off_centre(tmp_path, capsys, dys):
+    flat, _ = _write_set(tmp_path, ())
+    dpx = 0.2 * 7.9 / 0.055 * np.sign(dys)
+    a, b = tmp_path / "Ya_e10s_26_11_13_10_02_00_Event.txt", tmp_path / "Yb_e10s_26_11_13_10_02_01_Event.txt"
+    # bar face-on and narrowest (b = 156.6 px across the beam) at tzs 0, axis 10 px off
+    _write_profile(a, bar_profile(0, 90, 0, 0, axis_px=137.5, mu_per_mm=0.4))
+    _write_profile(b, bar_profile(0, 90, 0, 0, axis_px=137.5 + dpx, mu_per_mm=0.4))
+    assert cc.main(["ystep", "--flat", str(flat), "--a", str(a), "--b", str(b), "--dys", str(dys)]) == 0
+    out = capsys.readouterr().out
+    m = float([l for l in out.splitlines() if l.startswith("M = ")][0].split("=")[1])
+    assert m == pytest.approx(7.9, rel=0.005)
+    assert f"use: centre --horiz-axis 0 --ys-sign +1 --m {m:.3f}" in out
+
+def test_cli_ystep_diagonal_off_centre_refuses_m(tmp_path, capsys):
+    flat, _ = _write_set(tmp_path, ())
+    dpx = 0.2 * 7.9 / 0.055
+    a, b = tmp_path / "Ya_e10s_26_11_13_10_02_00_Event.txt", tmp_path / "Yb_e10s_26_11_13_10_02_01_Event.txt"
+    _write_profile(a, bar_profile(0, -40.64, 0, 0, axis_px=137.5, mu_per_mm=0.4))
+    _write_profile(b, bar_profile(0, -40.64, 0, 0, axis_px=137.5 + dpx, mu_per_mm=0.4))
+    assert cc.main(["ystep", "--flat", str(flat), "--a", str(a), "--b", str(b), "--dys", "0.2"]) == 1
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "M = " not in out and "use: centre" not in out
+
+def test_cli_face_prints_offset_from_centre_row(tmp_path, capsys):
+    flat, _ = _write_set(tmp_path, ())
+    im = np.full((256, 256), 1000); im[:, 100:] = 300
+    f = tmp_path / "Fa_e10s_26_11_13_10_03_00_Event.txt"
+    np.savetxt(f, im, fmt="%d")
+    cc.main(["face", "--flat", str(flat), "--img", str(f)])
+    out = capsys.readouterr().out
+    assert f"= {(99.5 - 127.5) * 0.055 / 7.9:+.4f} mm from the centre row" in out
+    assert "zscale" in out
+
 def test_ystep_no_shift_warns(tmp_path, capsys):
     flat, imgs = _write_set(tmp_path, (0, 0), phi=0, off=(0, 0))
     assert cc.main(["ystep", "--flat", str(flat), "--a", str(imgs[0][1]), "--b", str(imgs[1][1]),

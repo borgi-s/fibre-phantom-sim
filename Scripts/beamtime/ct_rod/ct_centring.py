@@ -21,27 +21,161 @@ def px_um(m=M_DEFAULT):
     return DET_PX_MM * 1000.0 / m
 
 
+SMOOTH_PX = 7           # boxcar used only to locate the ramp window
+MIN_CONTRAST = 0.05     # minimum a_max (attenuation above air) for a bar
+NAN_RUN_MAX = 2         # longest NaN run in a profile that is interpolated
+SHORT_RAMP_DCHI2 = 4.0  # misfit allowance (noise variances) when choosing the ramp length
+
+
 def _left_edge(a, amax):
-    """Zero crossing (index units) of the outer ramp of attenuation a from the left."""
-    if a[0] > END_TOUCH_FRAC * amax:
+    """Zero crossing (index units) of the outer ramp of attenuation a from the left.
+
+    a is air-corrected (air = 0). The ramp window is located on a 7-px boxcar copy
+    (first crossings of 0.2 and 0.6 a_max), a line is fitted to the RAW samples in that
+    window, the window is re-set to where that line lies in [0.2, 0.6] a_max and the raw
+    samples are fitted again; the edge is the line's zero crossing. A ramp with fewer
+    than 3 samples in that window (near face-on) goes to _short_ramp_edge.
+    """
+    n = len(a)
+    if np.mean(a[:3]) > END_TOUCH_FRAC * amax:
+        return float("nan")                              # bar reaches the detector end
+    s = np.convolve(a, np.ones(SMOOTH_PX) / SMOOTH_PX, mode="same")
+    above2, above6 = np.flatnonzero(s >= 0.2 * amax), np.flatnonzero(s >= 0.6 * amax)
+    if above2.size == 0 or above6.size == 0:
         return float("nan")
-    above = np.flatnonzero(a >= 0.2 * amax)
-    if above.size == 0:
-        return float("nan")
-    i0 = above[0]
-    i1 = i0
-    while i1 + 1 < len(a) and a[i1 + 1] <= 0.6 * amax and a[i1 + 1] >= a[i1]:
-        i1 += 1
-    if i1 - i0 + 1 >= 2:
-        idx = np.arange(i0, i1 + 1)
-    else:
-        k = np.flatnonzero(a >= 0.5 * amax)[0]
-        if k == 0:
+    idx = np.arange(above2[0], above6[0])
+    line = None
+    if idx.size >= 3:
+        line = np.polyfit(idx, a[idx], 1)
+        if line[0] > 0:
+            x2, x6 = (0.2 * amax - line[1]) / line[0], (0.6 * amax - line[1]) / line[0]
+            idx2 = np.arange(max(int(np.ceil(x2)), 0), min(int(np.floor(x6)), n - 1) + 1)
+            if idx2.size >= 3:
+                line = np.polyfit(idx2, a[idx2], 1)
+            else:
+                line = None
+        else:
+            line = None
+    if line is None:                                     # step or short ramp
+        k0 = max(int(above2[0]) - SMOOTH_PX, 0)
+        hit = np.flatnonzero(a[k0:] >= 0.5 * amax)
+        if hit.size == 0 or k0 + hit[0] == 0:
             return float("nan")
-        idx = np.array([k - 1, k])
-    slope, icpt = np.polyfit(idx, a[idx], 1)
+        return _short_ramp_edge(a, amax, k0 + int(hit[0]))
+    slope, icpt = line
     x0 = -icpt / slope if slope > 0 else float("nan")
     return float(x0) if x0 >= 0 else float("nan")  # edge beyond the detector end
+
+
+def _short_ramp_edge(a, amax, k):
+    """Start of a short ramp (step to ~8 px) whose half-level crossing is near sample k.
+
+    Model: a = a_max*clip((x - e)/R, 0, 1); the detector pixel integrates the
+    TRANSMISSION exp(-a) over its unit width (a partly covered pixel is a mix of air and
+    bar intensity). In q = (1 - T)/(1 - T_bar) the area of the samples in k-6..k+6 fixes
+    e for each R; R is then fitted to the raw samples on a grid (0..8 px). This removes
+    the sub-pixel bias of a two-sample interpolation at a face-on step."""
+    lo, hi = max(k - 6, 0), min(k + 6, len(a) - 1)
+    idx = np.arange(lo, hi + 1, dtype=float)
+    plateau = a[k + 3:k + 11]                           # local bar level beyond the step
+    if plateau.size >= 3 and np.median(plateau) > 0.5 * amax:
+        amax = float(np.median(plateau))
+    tb = np.exp(-amax)
+    y = (1.0 - np.exp(-a[lo:hi + 1])) / (1.0 - tb)
+    kappa = 1.0 / (1.0 - tb) - 1.0 / amax               # mean of q over the ramp
+    R = np.arange(0.0, 8.0001, 0.02)[:, None]
+    e = (hi + 0.5) - np.sum(y) - R * (1.0 - kappa)
+    Rs = np.maximum(R, 1e-9)
+
+    def Q(x):                                           # integral of q from -inf to x
+        u = x - e
+        ramp = (u - Rs / amax * (1.0 - np.exp(-amax * u / Rs))) / (1.0 - tb)
+        return np.where(u <= 0, 0.0, np.where(u >= R, R * kappa + (u - R), ramp))
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        model = Q(idx + 0.5) - Q(idx - 0.5)
+    sse = np.sum((model - y) ** 2, axis=1)
+    # a ramp shorter than a pixel is not resolved (every R < 1 px fits equally well) and
+    # noise favours R > 0 (R >= 0 bound): take the shortest R whose misfit is within
+    # SHORT_RAMP_DCHI2 noise variances of the best one (variance from the residual)
+    tol = sse.min() * (1.0 + SHORT_RAMP_DCHI2 / max(len(y) - 2, 1)) + 1e-12
+    j = int(np.flatnonzero(sse <= tol)[0])
+    x0 = float(e[j, 0])
+    return x0 if x0 >= 0 else float("nan")
+
+
+def _fill_nan(p):
+    """Linearly interpolate NaN runs of <= NAN_RUN_MAX samples (with a warning).
+
+    Returns None if a longer NaN run (or an all-NaN profile) remains."""
+    bad = ~np.isfinite(p)
+    if not bad.any():
+        return p
+    if bad.all():
+        warnings.warn("profile is all NaN")
+        return None
+    runs, k = [], 0
+    while k < len(p):
+        if bad[k]:
+            j = k
+            while j + 1 < len(p) and bad[j + 1]:
+                j += 1
+            runs.append(j - k + 1)
+            k = j + 1
+        else:
+            k += 1
+    if max(runs) > NAN_RUN_MAX:
+        warnings.warn(f"profile has a NaN run of {max(runs)} samples; edges not measured")
+        return None
+    warnings.warn(f"interpolated {int(bad.sum())} isolated NaN profile sample(s)")
+    x = np.arange(len(p))
+    q = p.copy()
+    q[bad] = np.interp(x[bad], x[~bad], p[~bad])
+    return q
+
+
+def bar_edges_info(profile):
+    """Silhouette edges plus diagnostics; see bar_edges.
+
+    Returns a dict with left, right (px, NaN if not measured), air_T (transmission of
+    the air baseline that was removed), amax (bar attenuation above air) and flag
+    ("" or "no bar contrast" or "NaN profile").
+    """
+    nan = float("nan")
+    out = {"left": nan, "right": nan, "air_T": nan, "amax": nan, "flag": ""}
+    p = _fill_nan(np.asarray(profile, float))
+    if p is None:
+        out["flag"] = "NaN profile"
+        return out
+    a = -np.log(np.clip(p, 1e-6, None))
+    lo, hi = np.percentile(a, 5), np.percentile(a, 95)
+    # first air estimate (samples near the floor of a), then refined from the samples
+    # clearly outside the measured edges until it settles
+    air = float(np.median(a[a <= lo + 0.1 * (hi - lo)]))
+    x = np.arange(len(p))
+    for _ in range(6):
+        used = air
+        ab = a - air
+        amax = float(np.percentile(ab, 95))
+        if not amax > MIN_CONTRAST:
+            out.update(air_T=float(np.exp(-air)), amax=amax, flag="no bar contrast")
+            return out
+        left = _left_edge(ab, amax)
+        r = _left_edge(ab[::-1], amax)
+        right = nan if np.isnan(r) else float(len(p) - 1 - r)
+        outer = np.zeros(len(p), bool)
+        if np.isfinite(left):
+            outer |= x < left - 1
+        if np.isfinite(right):
+            outer |= x > right + 1
+        if outer.sum() < 3:
+            break
+        new = float(np.median(a[outer]))
+        if abs(new - air) < 1e-4:
+            break
+        air = new
+    out.update(left=left, right=right, air_T=float(np.exp(-used)), amax=amax)
+    return out
 
 
 def bar_edges(profile, level=None):
@@ -49,21 +183,19 @@ def bar_edges(profile, level=None):
 
     Works in attenuation a = -ln(T) = mu*L; L is piecewise linear in x for a polygon, so
     the outer ramp of a is linear and its zero crossing is the true silhouette edge for
-    any mu. Per side a line is fitted to the outermost ramp samples with a in
-    [0.2, 0.6]*a_max (a_max = 95th percentile of a); a face-on step edge (fewer than 2
-    such samples) uses the two samples straddling 0.5*a_max. An edge is NaN if the
-    outermost detector sample on that side already has a > 0.05*a_max (bar reaches the
-    detector end), or if the extrapolated edge lies outside the detector. `level` is accepted for compatibility and ignored.
+    any mu. The air level of a (median of the samples outside the bar) is subtracted
+    first, so a global brightness drift or a stale flat does not move the edges. Per side
+    the ramp window ([0.2, 0.6]*a_max, a_max = 95th percentile of a above air) is found
+    on a smoothed copy and a line is fitted to the raw samples (robust to Poisson noise);
+    a near face-on step edge is fitted with a pixel-integrated short-ramp model. An
+    edge is NaN if the outermost detector samples on that side already have a > 0.05*a_max (bar reaches
+    the detector end), if the extrapolated edge lies outside the detector, if a_max is
+    below 0.05 (no bar contrast) or if the profile has a NaN run longer than 2 samples
+    (isolated NaN samples are interpolated with a warning). `level` is accepted for
+    compatibility and ignored.
     """
-    p = np.asarray(profile, float)
-    a = -np.log(np.clip(p, 1e-6, None))
-    amax = np.percentile(a, 95)
-    if amax <= 0:
-        return float("nan"), float("nan")
-    left = _left_edge(a, amax)
-    r = _left_edge(a[::-1], amax)
-    right = float("nan") if np.isnan(r) else float(len(p) - 1 - r)
-    return left, right
+    i = bar_edges_info(profile)
+    return i["left"], i["right"]
 
 
 def concentric_offsets(centres, m=M_DEFAULT):
@@ -104,6 +236,16 @@ def bar_width_model(theta_deg, phi_deg, a_mm=BAR_A_MM, b_mm=BAR_B_MM):
 
 def fit_orientation(widths_px, m=M_DEFAULT):
     """Bar orientation phi in [0, 180) (deg) from measured widths (px) per angle."""
+    return fit_orientation_detail(widths_px, m)["phi"]
+
+
+def fit_orientation_detail(widths_px, m=M_DEFAULT):
+    """Orientation fit with diagnostics.
+
+    Returns a dict: phi (deg, best fit), rms_px (fit RMS), phi2 (deg, the second-lowest
+    local cost minimum more than 3 deg from phi, or None), cost_ratio (cost at phi2 /
+    cost at phi; inf for a perfect fit) and ambiguous (cost_ratio <= 2 or rms_px > 2).
+    """
     th = np.array(list(widths_px.keys()), float)
     w = np.array(list(widths_px.values()), float)
     if not np.all(np.isfinite(w)):
@@ -121,7 +263,19 @@ def fit_orientation(widths_px, m=M_DEFAULT):
     y0, y1, y2 = cost[k - 1], cost[k], cost[(k + 1) % len(grid)]
     den = y0 - 2 * y1 + y2
     off = 0.5 * (y0 - y2) / den if den > 0 else 0.0
-    return float((grid[k] + off * step) % 180.0)
+    phi = float((grid[k] + off * step) % 180.0)
+    rms = float(np.sqrt(max(y1, 0.0) / len(w)))
+    # second minimum: lowest local minimum (circular, period 180) more than 3 deg away
+    loc = np.flatnonzero((cost <= np.roll(cost, 1)) & (cost <= np.roll(cost, -1)))
+    dist = np.abs((grid[loc] - grid[k] + 90.0) % 180.0 - 90.0)
+    loc = loc[dist > 3.0]
+    phi2, ratio = None, float("inf")
+    if loc.size:
+        k2 = int(loc[np.argmin(cost[loc])])
+        phi2 = float(grid[k2])
+        ratio = float(cost[k2] / y1) if y1 > 0 else float("inf")
+    return {"phi": phi, "rms_px": rms, "phi2": phi2, "cost_ratio": ratio,
+            "ambiguous": bool(ratio <= 2.0 or rms > 2.0)}
 
 
 def widest_angles(phi_deg):
@@ -256,8 +410,21 @@ def _cmd_ystep(a):
         print("no shift detected on either axis (both |shift| < 0.5 px)")
         return 0
     ax = max(sh, key=lambda k: abs(sh[k]))
-    print(f"moved axis: {ax}  sign: {'+' if sh[ax] >= 0 else '-'}  "
-          f"M = {m_from_shift(sh[ax], a.dys):.3f}")
+    print(f"moved axis: {ax}  (cross-correlation shift {sh[ax]:+.3f} px)")
+    ea = bar_edges(horiz_profile(ta, a.band, ax))
+    eb = bar_edges(horiz_profile(tb, a.band, ax))
+    print(f"edges a: {_fmt(ea[0], '.2f')} {_fmt(ea[1], '.2f')}  "
+          f"b: {_fmt(eb[0], '.2f')} {_fmt(eb[1], '.2f')}")
+    if not np.all(np.isfinite(ea + eb)):
+        print("WARNING: a bar edge is truncated or not found in one image; M NOT given. "
+              "Repeat ct_ystep with the bar near face-on (narrowest view) and inside the field.")
+        return 1
+    shift = 0.5 * ((eb[0] - ea[0]) + (eb[1] - ea[1]))
+    m = m_from_shift(shift, a.dys)
+    sign = int(np.sign(shift) * np.sign(a.dys))
+    print(f"edge shift: {shift:+.3f} px (left {eb[0] - ea[0]:+.3f}, right {eb[1] - ea[1]:+.3f})")
+    print(f"M = {m:.3f}")
+    print(f"use: centre --horiz-axis {ax} --ys-sign {sign:+d} --m {m:.3f}")
     return 0
 
 
@@ -271,21 +438,35 @@ def _cmd_centre(a):
         ang, p = s.split(":", 1)
         angles.append(float(ang))
         paths.append(p)
+    scale = a.m / DET_PX_MM
+    w_lo = BAR_B_MM * scale * 0.95                       # 156.6 px at M 7.9, -5 %
+    w_hi = np.hypot(BAR_A_MM, BAR_B_MM) * scale * 1.05   # 240.4 px at M 7.9, +5 %
     print(f"{'angle':>6} {'left':>8} {'right':>8} {'centre':>8} {'width_um':>9} "
-          f"{'marg_L':>7} {'marg_R':>7}  status")
-    centres, widths, any_fail = {}, {}, False
+          f"{'marg_L':>7} {'marg_R':>7} {'air_T':>6}  status")
+    centres, widths, any_fail, mL, mR = {}, {}, False, [], []
     for ang, p in zip(angles, paths):
-        left, right = bar_edges(horiz_profile(_T(p, a), a.band, a.horiz_axis))
+        info = bar_edges_info(horiz_profile(_T(p, a), a.band, a.horiz_axis))
+        left, right = info["left"], info["right"]
         lm, rm = fov_margins(left, right)
+        mL.append(lm)
+        mR.append(rm)
         ok = margins_ok(left, right)
         any_fail |= not ok
         centre, width = (left + right) / 2, right - left
         centres[ang], widths[ang] = centre, width
+        status = "OK" if ok else "FAIL"
+        if info["flag"]:
+            status += f" ({info['flag'].upper()})"
+        elif np.isfinite(width) and not w_lo <= width <= w_hi:
+            status += f" SUSPECT width {width:.1f} px outside [{w_lo:.1f}, {w_hi:.1f}]"
         print(f"{ang:6.1f} {_fmt(left, '.2f'):>8} {_fmt(right, '.2f'):>8} "
               f"{_fmt(centre, '.2f'):>8} {_fmt(width * px_um(a.m), '.0f'):>9} "
               f"{_fmt(lm if not np.isnan(left) else np.nan, '.1f'):>7} "
-              f"{_fmt(rm if not np.isnan(right) else np.nan, '.1f'):>7}  "
-              f"{'OK' if ok else 'FAIL'}")
+              f"{_fmt(rm if not np.isnan(right) else np.nan, '.1f'):>7} "
+              f"{_fmt(info['air_T'], '.3f'):>6}  {status}")
+    print("air_T = transmission of the air outside the bar (should be ~1.000; "
+          "far from 1 means a stale flat or a beam drift, the edges are corrected for it)")
+    print("widths may read up to ~5 % large from beam hardening (safe side)")
     try:
         o = concentric_offsets(centres, a.m)
     except ValueError as e:
@@ -297,16 +478,40 @@ def _cmd_centre(a):
               + ", ".join(f"{x:g}" for x in bad) + ")")
         return 1
     print(f"screw offsets (um): a {o['s_a_um']:+.1f}  b {o['s_b_um']:+.1f}")
+    print(f"  a = screw sideways at tzs 0: bar centre {o['s_a_um']:+.1f} um toward higher "
+          f"column; move it {-o['s_a_um']:+.1f} um (screw direction: confirm once with a "
+          f"test move)")
+    print(f"  b = screw sideways at tzs 90: bar centre {o['s_b_um']:+.1f} um toward higher "
+          f"column; move it {-o['s_b_um']:+.1f} um (sign depends on the rotation sense: "
+          f"confirm once)")
     print(f"axis: {o['axis_px']:.2f} px (a/b mismatch {o['axis_mismatch_px']:+.2f} px)")
-    print(f"ys move: {ys_correction_mm(o['axis_px'], a.m, a.ys_sign):+.4f} mm")
+    ys = ys_correction_mm(o["axis_px"], a.m, a.ys_sign)
+    print(f"ys move: {ys:+.4f} mm  (axis to 127.5 px)  ->  umvr ys {ys:+.4f}")
+    d = (min(mR) - min(mL)) / 2.0
+    ys_eq = a.ys_sign * d * DET_PX_MM / a.m
+    print(f"equal worst margins (min marg_L {min(mL):.1f}, min marg_R {min(mR):.1f} px over "
+          f"these views; use the widest-angle views): shift {d:+.1f} px  ->  "
+          f"umvr ys {ys_eq:+.4f}")
     mod = {round(t % 180.0, 6) for t in angles}
     if len(mod) >= 3 and any(not np.isclose(t % 90.0, 0.0) for t in mod):
         try:
-            phi = fit_orientation(widths, a.m)
-            print(f"phi: {phi:.2f} deg; widest angles: "
-                  + ", ".join(f"{x:.1f}" for x in widest_angles(phi)))
+            f = fit_orientation_detail(widths, a.m)
         except ValueError as e:
             print(f"phi unavailable: {e}")
+        else:
+            phi = f["phi"]
+            p2 = "none" if f["phi2"] is None else f"{f['phi2']:.2f} deg"
+            print(f"phi: {phi:.2f} deg (fit RMS {f['rms_px']:.2f} px; second minimum {p2}, "
+                  f"cost ratio {f['cost_ratio']:.2f})")
+            if f["ambiguous"] and f["phi2"] is not None:
+                both = sorted(widest_angles(phi) + widest_angles(f["phi2"]))
+                print("orientation AMBIGUOUS (second minimum within a factor 2 or RMS > 2 px; "
+                      "corner chamfer?): image all 8 angles")
+                print("widest angles (all 8): " + ", ".join(f"{x:.2f}" for x in both))
+            else:
+                if f["ambiguous"]:
+                    print("WARNING: fit RMS > 2 px, check the widths before trusting phi")
+                print("widest angles: " + ", ".join(f"{x:.2f}" for x in widest_angles(phi)))
     else:
         print("phi needs the 45 deg views (>= 3 distinct angles mod 180, not all multiples of 90)")
     return 1 if any_fail else 0
@@ -319,6 +524,9 @@ def _face(path, a):
 def _cmd_face(a):
     f = _face(a.img, a)
     print(f"face at vertical px {f:.2f}; zs equivalent {f * DET_PX_MM / a.m:.4f} mm (M = {a.m})")
+    print(f"face is ({f:.2f} - 127.5) px = {(f - 127.5) * DET_PX_MM / a.m:+.4f} mm from the "
+          f"centre row; the zs sign (which way a + zs move takes the face) comes from the "
+          f"zscale test")
     return 0
 
 
