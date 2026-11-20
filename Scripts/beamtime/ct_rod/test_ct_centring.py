@@ -46,6 +46,15 @@ def test_fit_orientation_eight_views(phi):
         w[t] = r - l
     assert cc.fit_orientation(w) == pytest.approx(phi, abs=0.5)
 
+@pytest.mark.parametrize("mu", [0.8, 2.0])
+@pytest.mark.parametrize("phi", [12.0, 63.0, 140.0])
+def test_fit_orientation_independent_of_mu(phi, mu):
+    w = {}
+    for t in range(0, 360, 45):
+        l, r = cc.bar_edges(bar_profile(t, phi, 0, 0, mu_per_mm=mu))
+        w[t] = r - l
+    assert cc.fit_orientation(w) == pytest.approx(phi, abs=0.5)
+
 def test_fit_orientation_four_views_raises():
     with pytest.raises(ValueError):
         cc.fit_orientation({0: 200.0, 90: 190.0, 180: 200.0, 270: 190.0})

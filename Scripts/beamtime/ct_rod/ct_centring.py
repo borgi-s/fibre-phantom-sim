@@ -14,27 +14,49 @@ def px_um(m=M_DEFAULT):
     return DET_PX_MM * 1000.0 / m
 
 
+def _left_edge(a, amax):
+    """Zero crossing (index units) of the outer ramp of attenuation a from the left."""
+    if a[0] > END_TOUCH_FRAC * amax:
+        return float("nan")
+    above = np.flatnonzero(a >= 0.2 * amax)
+    if above.size == 0:
+        return float("nan")
+    i0 = above[0]
+    i1 = i0
+    while i1 + 1 < len(a) and a[i1 + 1] <= 0.6 * amax and a[i1 + 1] >= a[i1]:
+        i1 += 1
+    if i1 - i0 + 1 >= 2:
+        idx = np.arange(i0, i1 + 1)
+    else:
+        k = np.flatnonzero(a >= 0.5 * amax)[0]
+        if k == 0:
+            return float("nan")
+        idx = np.array([k - 1, k])
+    slope, icpt = np.polyfit(idx, a[idx], 1)
+    x0 = -icpt / slope if slope > 0 else float("nan")
+    return float(x0) if x0 >= 0 else float("nan")  # edge beyond the detector end
+
+
 def bar_edges(profile, level=None):
-    """Sub-pixel (left, right) crossings of the half level; NaN if truncated."""
+    """Silhouette (left, right) edges in pixel index units, by ramp extrapolation.
+
+    Works in attenuation a = -ln(T) = mu*L; L is piecewise linear in x for a polygon, so
+    the outer ramp of a is linear and its zero crossing is the true silhouette edge for
+    any mu. Per side a line is fitted to the outermost ramp samples with a in
+    [0.2, 0.6]*a_max (a_max = 95th percentile of a); a face-on step edge (fewer than 2
+    such samples) uses the two samples straddling 0.5*a_max. An edge is NaN if the
+    outermost detector sample on that side already has a > 0.05*a_max (bar reaches the
+    detector end), or if the extrapolated edge lies outside the detector. `level` is accepted for compatibility and ignored.
+    """
     p = np.asarray(profile, float)
-    pmin = np.percentile(p, 5)
-    if level is None:
-        level = (1.0 + pmin) / 2.0
-    # an end sample that is visibly attenuated means the bar reaches the detector end
-    touch = 1.0 - END_TOUCH_FRAC * (1.0 - pmin)
-    below = np.flatnonzero(p < level)
-    if below.size == 0:
+    a = -np.log(np.clip(p, 1e-6, None))
+    amax = np.percentile(a, 95)
+    if amax <= 0:
         return float("nan"), float("nan")
-    i, j = below[0], below[-1]
-    if i == 0 or p[0] < touch:
-        left = float("nan")
-    else:
-        left = (i - 1) + (p[i - 1] - level) / (p[i - 1] - p[i])
-    if j == len(p) - 1 or p[-1] < touch:
-        right = float("nan")
-    else:
-        right = j + (level - p[j]) / (p[j + 1] - p[j])
-    return float(left), float(right)
+    left = _left_edge(a, amax)
+    r = _left_edge(a[::-1], amax)
+    right = float("nan") if np.isnan(r) else float(len(p) - 1 - r)
+    return left, right
 
 
 def concentric_offsets(centres):
@@ -61,34 +83,7 @@ def bar_width_model(theta_deg, phi_deg, a_mm=BAR_A_MM, b_mm=BAR_B_MM):
     return a_mm * np.abs(np.cos(al)) + b_mm * np.abs(np.sin(al))
 
 
-def _plateau_mm(theta_deg, phi_deg):
-    """Width (mm) of the flat top of the chord profile (trapezoid) at rotation theta."""
-    al = np.deg2rad(np.asarray(theta_deg, float) - phi_deg)
-    return np.abs(BAR_A_MM * np.abs(np.cos(al)) - BAR_B_MM * np.abs(np.sin(al)))
-
-
-MU_DEFAULT = 1.2  # attenuation (1/mm) assumed by the width model; see _fit_cost
-
-
-def _fit_cost(th, w, phi, scale, mu):
-    """Squared residual of the half-level width model for one phi.
-
-    The chord profile is a trapezoid (flat-top width P, projected width W, peak chord
-    cmax). The half level (between air and the peak transmission exp(-mu*cmax)) is
-    reached at chord c_half = -ln((1 + exp(-mu*cmax))/2)/mu, i.e. the fraction
-    c_half/cmax of the way up each ramp, so the measured width is
-    W - (c_half/cmax)*(W - P).
-    """
-    al = np.deg2rad(th - phi)
-    ca, sa = np.abs(np.cos(al)), np.abs(np.sin(al))
-    full = (BAR_A_MM * ca + BAR_B_MM * sa) * scale
-    ramp = full - np.abs(BAR_A_MM * ca - BAR_B_MM * sa) * scale
-    cmax = np.minimum(BAR_B_MM / np.maximum(ca, 1e-9), BAR_A_MM / np.maximum(sa, 1e-9))
-    f = np.minimum(-np.log((1.0 + np.exp(-mu * cmax)) / 2.0) / mu / cmax, 1.0)
-    return float(np.sum((full - f * ramp - w) ** 2))
-
-
-def fit_orientation(widths_px, m=M_DEFAULT, mu_per_mm=MU_DEFAULT):
+def fit_orientation(widths_px, m=M_DEFAULT):
     """Bar orientation phi in [0, 180) (deg) from measured widths (px) per angle."""
     th = np.array(list(widths_px.keys()), float)
     w = np.array(list(widths_px.values()), float)
@@ -100,7 +95,7 @@ def fit_orientation(widths_px, m=M_DEFAULT, mu_per_mm=MU_DEFAULT):
     scale = m / DET_PX_MM
     step = 0.05
     grid = np.arange(0.0, 180.0, step)
-    cost = np.array([_fit_cost(th, w, g, scale, mu_per_mm) for g in grid])
+    cost = np.array([np.sum((bar_width_model(th, g) * scale - w) ** 2) for g in grid])
     k = int(np.argmin(cost))
     y0, y1, y2 = cost[k - 1], cost[k], cost[(k + 1) % len(grid)]
     den = y0 - 2 * y1 + y2
