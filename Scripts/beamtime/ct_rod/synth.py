@@ -11,10 +11,8 @@ theta = 0 and off_b the one that is horizontal at theta = 90. Parallel beam.
 """
 import numpy as np
 
-N_PX = 256
-DET_PX_MM = 0.055
-BAR_A_MM = 1.27
-BAR_B_MM = 1.09
+from ct_centring import BAR_A_MM, BAR_B_MM, DET_PX_MM, N_PX
+
 SUB = 4
 
 

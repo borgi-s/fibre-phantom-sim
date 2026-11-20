@@ -1,8 +1,10 @@
 """Centring geometry for the V0..V3 glass-fibre bar CT alignment helper."""
 import numpy as np
 
-from synth import BAR_A_MM, BAR_B_MM, DET_PX_MM, N_PX  # noqa: F401  (re-exported constants)
-
+DET_PX_MM = 0.055
+N_PX = 256
+BAR_A_MM = 1.27
+BAR_B_MM = 1.09
 M_DEFAULT = 7.9
 DITHER_PX = 2.0
 EDGE_TARGET_PX = 2.0
@@ -59,16 +61,28 @@ def bar_edges(profile, level=None):
     return left, right
 
 
-def concentric_offsets(centres):
-    """Centring offsets from bar centres (px) at theta = 0, 90, 180, 270."""
-    c = {round(float(k) % 360.0, 6): float(v) for k, v in centres.items()}
+def concentric_offsets(centres, m=M_DEFAULT):
+    """Centring offsets from bar centres (px) at theta = 0, 90, 180, 270.
+
+    m is the magnification used for the um conversion. Raises ValueError for a missing
+    angle or for two keys that are the same angle mod 360.
+    """
+    c = {}
+    for k, v in centres.items():
+        key = (round(float(k), 6) % 360.0) % 360.0
+        if key in c:
+            raise ValueError(f"duplicate angle {key} (mod 360) in centres")
+        c[key] = float(v)
+    missing = [a for a in (0.0, 90.0, 180.0, 270.0) if a not in c]
+    if missing:
+        raise ValueError(f"missing centre angles (deg): {missing}")
     c0, c90, c180, c270 = c[0.0], c[90.0], c[180.0], c[270.0]
     s_a, s_b = (c0 - c180) / 2.0, (c90 - c270) / 2.0
     ax_a, ax_b = (c0 + c180) / 2.0, (c90 + c270) / 2.0
     return {
         "s_a_px": s_a, "s_b_px": s_b,
         "axis_px": (ax_a + ax_b) / 2.0, "axis_mismatch_px": ax_a - ax_b,
-        "s_a_um": s_a * px_um(), "s_b_um": s_b * px_um(),
+        "s_a_um": s_a * px_um(m), "s_b_um": s_b * px_um(m),
     }
 
 
@@ -87,6 +101,8 @@ def fit_orientation(widths_px, m=M_DEFAULT):
     """Bar orientation phi in [0, 180) (deg) from measured widths (px) per angle."""
     th = np.array(list(widths_px.keys()), float)
     w = np.array(list(widths_px.values()), float)
+    if not np.all(np.isfinite(w)):
+        raise ValueError("non-finite width; an edge is truncated")
     mod = np.round(th % 180.0, 6)
     if len(np.unique(mod)) < 3:
         raise ValueError("need at least 3 distinct angles mod 180")

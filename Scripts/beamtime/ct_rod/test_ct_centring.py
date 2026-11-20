@@ -66,3 +66,23 @@ def test_margins_with_dither():
     assert cc.fov_margins(5.5, 250.0) == pytest.approx((4.0, 3.5))
     assert cc.margins_ok(5.5, 250.0)
     assert not cc.margins_ok(3.0, 250.0)
+
+
+def test_fit_orientation_rejects_nan_width():
+    w = {t: 200.0 for t in range(0, 360, 45)}
+    w[45] = float("nan")
+    with pytest.raises(ValueError, match="non-finite"):
+        cc.fit_orientation(w)
+
+def test_concentric_offsets_m_kwarg_and_near_360():
+    c = {359.9999999: 130.0, 90: 127.5, 180: 125.0, 270: 127.5}
+    o = cc.concentric_offsets(c, m=5.0)
+    assert o["s_a_um"] == pytest.approx(2.5 * 55.0 / 5.0)
+
+def test_concentric_offsets_missing_angle_raises():
+    with pytest.raises(ValueError, match="90"):
+        cc.concentric_offsets({0: 1.0, 180: 1.0, 270: 1.0})
+
+def test_concentric_offsets_duplicate_angle_raises():
+    with pytest.raises(ValueError, match="duplicate"):
+        cc.concentric_offsets({0: 1.0, 360: 2.0, 90: 1.0, 180: 1.0, 270: 1.0})
