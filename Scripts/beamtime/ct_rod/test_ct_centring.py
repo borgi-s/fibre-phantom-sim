@@ -363,8 +363,8 @@ def test_cli_centre_prints_edge_uncertain(tmp_path, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "EDGE?(R)" in out and "ramp window" in out and "ys move" in out
 
-REAL_DIR = (r"C:\Users\borgi\AppData\Local\Temp\claude\c86f349b9c746c89"
-            r"\3491cfe5-266f-4de3-aa08-0902863d4253\scratchpad\data_261120_test_001\261120_test_000")
+# Folder of the unzipped 261120_test_000 alignment set (skipped when unset)
+REAL_DIR = os.environ.get("CT_ROD_TEST_000", "")
 REAL_IMG = os.path.join(REAL_DIR, "Ctr_a000_e10s_26_11_20_10_51_43_Event.txt")
 REAL_FLAT = os.path.join(REAL_DIR, "CtrlFlat_e10s_26_11_20_10_21_12_Event.txt")
 
