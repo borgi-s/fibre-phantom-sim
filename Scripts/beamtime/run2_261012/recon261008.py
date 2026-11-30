@@ -47,6 +47,9 @@ def model_flats(F, sigma=8.0):
     return out
 
 
+FLAT_EXP = 30.0  # s, flat-grid exposure (runs 1, 2, 261020); carbon run: --flat-exp 60
+
+
 def load_sinogram(data, tiles, exp, flat_kind, badpix="badpix.npy"):
     F = np.load(f"{data}/flats.npy").astype(np.float32)
     bad = np.load(f"{data}/{badpix}")
@@ -56,7 +59,7 @@ def load_sinogram(data, tiles, exp, flat_kind, badpix="badpix.npy"):
     projs, geo = [], []
     for t in tiles:
         P = np.load(f"{data}/proj_Proj_T{t}_e{exp:02d}.npy")
-        scale = (exp / 30.0) * CFLAT[t] / CFLAT["flatsdone"]
+        scale = (exp / FLAT_EXP) * CFLAT[t] / CFLAT["flatsdone"]
         for iz in range(21):
             for iy in range(21):
                 I0 = F[iz, iy] * scale
@@ -110,8 +113,12 @@ def main(argv=None):
     p.add_argument("--smoke", action="store_true")
     p.add_argument("--ys-c", type=float, default=YS_C, help="commanded cube centre ys (run 2: 0.70)")
     p.add_argument("--cflat-json", default=None, help="centre-flat medians {flatsdone, 1..4} for this run")
+    p.add_argument("--zs-c", type=float, default=ZS_C, help="commanded centre zs (runs 1, 2, 261020: -3.7; carbon: 0.167)")
+    p.add_argument("--flat-exp", type=float, default=FLAT_EXP, help="flat-grid exposure in s (carbon run: 60)")
     a = p.parse_args(argv)
     globals()["YS_C"] = a.ys_c
+    globals()["ZS_C"] = a.zs_c
+    globals()["FLAT_EXP"] = a.flat_exp
     if a.cflat_json:
         CFLAT.update({(int(k) if k.isdigit() else k): float(v) for k, v in json.load(open(a.cflat_json, encoding="utf-8")).items()})
 

@@ -2,13 +2,14 @@
 import sys, os, numpy as np
 from scipy import ndimage as ndi
 D, F = sys.argv[1], sys.argv[2]
+EXP = int(sys.argv[3]) if len(sys.argv) > 3 else 30  # projection exposure in s (carbon run: 120)
 flat = np.load(os.path.join(D, "flats.npy"), mmap_mode="r")
 bad = np.load(os.path.join(D, "badpix.npy"))
 bp = lambda a: ndi.gaussian_filter(a, 1.5) - ndi.gaussian_filter(a, 10)
 
 
 def ab(t, iz, iy):
-    P = np.load(os.path.join(D, f"proj_Proj_T{t}_e30.npy"), mmap_mode="r")[iz, iy].astype(float)
+    P = np.load(os.path.join(D, f"proj_Proj_T{t}_e{EXP:02d}.npy"), mmap_mode="r")[iz, iy].astype(float)
     f = flat[iz, iy].astype(float)
     a = -np.log((P / f.clip(1)).clip(1e-3))
     a[bad] = (ndi.gaussian_filter(np.where(bad, 0, a), 1.5) / np.maximum(ndi.gaussian_filter((~bad).astype(np.float32), 1.5), 1e-6))[bad]  # fill from good neighbours (bad clusters up to 7 px)

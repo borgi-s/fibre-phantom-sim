@@ -8,13 +8,20 @@ Depth (mm, + = towards detector) = SDD * (1/M' - 1/M).
 import sys, os, json, numpy as np
 from scipy import ndimage as ndi
 D, OUT, EXP = sys.argv[1], sys.argv[2], int(sys.argv[3])
+# optional (carbon run): argv[4] M (default 22.8), argv[5] flat exposure s (default 30),
+# argv[6] json {"1": [row, col], ...} tile origins in the mosaic (default: run 2 registration below)
 SDD, M, STEP, PX = 1124.46, 22.8, 19.0, 0.055
+if len(sys.argv) > 4:
+    M = float(sys.argv[4])
+FLAT_EXP = float(sys.argv[5]) if len(sys.argv) > 5 else 30.0
 cs = np.arange(-6.0, 6.01, 0.25)
 Mp = M + cs * PX * M / STEP
 depth_um = 1000 * SDD * (1 / Mp - 1 / M)
 flat = np.load(os.path.join(D, "flats.npy"), mmap_mode="r")
 bad = np.load(os.path.join(D, "badpix.npy"))
 OFF = {1: (0, 0), 2: (-187, 3), 3: (-3, -187), 4: (-190, -184)}  # tile origin in mosaic (row, col); run 2 registration 2026-10-19
+if len(sys.argv) > 6:
+    OFF = {int(k): tuple(int(round(x)) for x in v) for k, v in json.load(open(sys.argv[6], encoding="utf-8")).items()}
 r0 = min(o[0] for o in OFF.values()); c0 = min(o[1] for o in OFF.values())
 H = 256 + max(o[0] for o in OFF.values()) - r0; W = 256 + max(o[1] for o in OFF.values()) - c0
 acc = np.zeros((len(cs), H, W), np.float32); wsum = np.zeros((H, W), np.float32)
@@ -25,7 +32,7 @@ for t in (1, 2, 3, 4):
     A = np.empty((21, 21, 256, 256), np.float32)
     for iz in range(21):
         for iy in range(21):
-            I0 = flat[iz, iy].astype(np.float32) * EXP / 30.0
+            I0 = flat[iz, iy].astype(np.float32) * EXP / FLAT_EXP
             a = -np.log((P[iz, iy].astype(np.float32) / I0.clip(0.1)).clip(1e-3))
             a[bad] = (ndi.gaussian_filter(np.where(bad, 0, a), 1.5) / np.maximum(ndi.gaussian_filter((~bad).astype(np.float32), 1.5), 1e-6))[bad]  # fill from good neighbours (bad clusters up to 7 px)
             A[iz, iy] = a

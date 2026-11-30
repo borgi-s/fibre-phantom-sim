@@ -217,6 +217,8 @@ def main(argv=None):
     p.add_argument("--ridge", type=float, default=0.0, help="pass 2: ridge on the slab deviation from the bar mean")
     p.add_argument("--prism-smooth", type=float, default=0.0, help="pass 2: lateral smoothness weight on the prism maps")
     p.add_argument("--wz-real", type=float, default=2e7)
+    p.add_argument("--wlat-real", type=float, default=0.0,
+                   help="pass 2: lateral (y, z) squared-gradient weight of the slab, run-2 units as --wz-real")
     p.add_argument("--n-iter", type=int, default=300)
     p.add_argument("--n-iter-pass1", type=int, default=40)
     p.add_argument("--support-dil-um", type=float, default=30.0)
@@ -409,13 +411,18 @@ def main(argv=None):
         """Slab with the beam-axis penalty plus an optional ridge  ridge * mean over the support of u^2
         (u = deviation from the bar mean when the base x0 = S2 is subtracted from the data)."""
 
-        def __init__(self, *args, ridge=0.0, **kw):
+        def __init__(self, *args, ridge=0.0, wlat=0.0, **kw):
             super().__init__(*args, **kw)
             self.ridge = float(ridge)
+            self.wlat = float(wlat)
             self.nsup = float(self.disc.sum()) * self.shape[0]
 
         def penalty(self, x):
             g, v = super().penalty(x)
+            if self.wlat:  # lateral squared-gradient smoothness (y, z), same units as the beam-axis weight
+                gl, vl = sqtv_grad(x, (0.0, self.wlat, self.wlat), n_diffs(self.shape))
+                g = gl if g is None else g.add_(gl)
+                v = v + vl
             if self.ridge:
                 gr = x * (2.0 * self.ridge / self.nsup)
                 g = gr if g is None else g.add_(gr)
@@ -447,7 +454,8 @@ def main(argv=None):
 
     def solve(r, D, sup2d, n_iter, tag, ridge=0.0, psmooth=0.0, free_sup=None):
         blks = [SlabBlock("slab", (nzs, n_lat, n_lat), lambda x: A(x).mul_(D), lambda y: A.T(y * D).mul_(cadj), sup2d,
-                          np.ones(nzs, bool), wz_mm(a.wz_real, vox), False, "cuda", ridge=ridge)]
+                          np.ones(nzs, bool), wz_mm(a.wz_real, vox), False, "cuda", ridge=ridge,
+                          wlat=wz_mm(a.wlat_real, vox) if tag == "pass2" else 0.0)]
         if free_sup is not None:
             for k, (Ao, n, co) in enumerate(free_ops):
                 blks.append(VolBlock(f"free{k}", (n, n_flat, n_flat), lambda x, Ao=Ao: Ao(x).mul_(D),

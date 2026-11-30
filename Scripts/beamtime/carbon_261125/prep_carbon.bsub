@@ -1,0 +1,42 @@
+#!/bin/bash
+#BSUB -J prep_carbon
+#BSUB -q hpc
+#BSUB -n 8
+#BSUB -R "span[hosts=1] rusage[mem=4GB]"
+#BSUB -W 8:00
+#BSUB -o /dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis/handoff_2026-11/work/carbon/logs/prep_%J.log
+# Carbon-rod run (cf_run, 2026-11-26/27): CPU preparation, no GPU.
+#   export ZIP=<path of the run zip> AFTER=<yy_mm_dd_hh_mm_ss or empty>; bsub < prep_carbon.bsub
+#   (LSF passes the submitting shell's environment to the job)
+# ZIP: the run archive in handoff_2026-11/laptop_archive/raw/ (read directly, do not unzip).
+# AFTER: restart time of the run; images before it are ignored (leave empty to keep the newest
+#        image per grid position, which also drops the crashed attempt where it was repeated).
+set -euo pipefail
+B=/dtu/3d-imaging-center/projects/2024_DANFIX_148_Renner/analysis
+H=$B/handoff_2026-11
+W=$H/work/carbon
+S=$H/code/fibre-phantom-sim/Scripts/beamtime
+C=$S/run2_261012
+source /dtu/3d-imaging-center/projects/2022_QIM_PMP/analysis/miniconda3/etc/profile.d/conda.sh
+conda activate $B/envs/pleno_v100_min
+export MPLCONFIGDIR=/tmp/${USER}_mpl PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1
+mkdir -p "$MPLCONFIGDIR" $W/data $W/qc $W/refocus $W/logs
+cd $W
+ZIP=${ZIP:?set ZIP to the run zip}
+AFTER_ARG=""
+if [ -n "${AFTER:-}" ]; then AFTER_ARG="--after $AFTER"; fi
+echo "=== c01 load $(date)";        python $S/carbon_261125/c01_load_carbon.py "$ZIP" data --workers 8 $AFTER_ARG
+cp data/qc.json qc/qc_load.json
+echo "=== centre (mean tile-centre ys / zs) $(date)"
+python - <<'EOF' | tee data/centre.txt
+import numpy as np
+m = np.load("data/motors.npz")
+ys = np.mean([m[f"T{t}_e120_ys"][10, 10] for t in (1, 2, 3, 4)])
+zs = np.mean([m[f"T{t}_e120_zs"][10, 10] for t in (1, 2, 3, 4)])
+print(f"YS_C {ys:.4f} ZS_C {zs:.4f}")
+EOF
+echo "=== 03 tile registration $(date)"; OMP_NUM_THREADS=8 python $C/03_tile_registration.py data qc 120 | tee qc/tile_registration.txt
+echo "=== PREP DONE $(date)"
+echo "Next: write qc/tile_offsets.json from qc/tile_registration.txt (T1 -> Tt at 10 10: OFF[t] = (dr, dc)),"
+echo "      then: python $C/07_refocus_stacks.py data refocus 120 22.32 60 qc/tile_offsets.json"
+echo "      and:  python $S/run3_261020/refocus_sharpness.py refocus 120"

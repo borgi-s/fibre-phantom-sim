@@ -81,6 +81,12 @@ the views give 7.5 to 8.0 deg, so the tilt is about 13 to 14.5 deg (extrapolatio
 - Bad-pixel clusters (up to 7 pixels) are repaired by a fill from good neighbours, not a 3x3 median
   (the median left clipped values that focused into bright dots).
 
+## Carbon-fibre rod (cf_run, 2026-11-26/27): `carbon_261125/`
+
+Same 2 x 2-tile format at M 22.32, but 120 s projections written as 1 s frames, 60 s flats, uint32 counts,
+and a crash + restart. `carbon_261125/c01_load_carbon.py` replaces steps 1 to 4; `recon261008.py` takes
+`--exp 120 --flat-exp 60 --zs-c`. Full instructions: `carbon_261125/README.md`.
+
 ## 261113 (glass-fibre bar, run 3): `rod_261113/`
 
 Analysis, whole-bar reconstruction and beam-hardening scripts for the 30 mm glass-fibre bar scanned in four
